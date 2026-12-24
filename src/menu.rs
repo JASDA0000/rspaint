@@ -30,6 +30,8 @@ pub enum Action {
     Layers,
     Fit,
     Actual,
+    English,
+    Thai,
     Help,
     Quit,
 }
@@ -42,70 +44,77 @@ const fn shift(key: Key) -> Option<KeyboardShortcut> {
     Some(KeyboardShortcut::new(Modifiers::COMMAND.plus(Modifiers::SHIFT), key))
 }
 
-/// None is a separator.
-pub type Item = Option<(Action, &'static str, Option<KeyboardShortcut>)>;
+/// English and Thai.
+pub type Text = (&'static str, &'static str);
 
-pub const MENUS: [(&str, &[Item]); 6] = [
+/// None is a separator.
+pub type Item = Option<(Action, Text, Option<KeyboardShortcut>)>;
+
+pub const MENUS: [(Text, &[Item]); 6] = [
     (
-        "ไฟล์",
+        ("File", "ไฟล์"),
         &[
-            Some((New, "ภาพใหม่…", cmd(Key::N))),
-            Some((Open, "เปิด…", cmd(Key::O))),
-            Some((Place, "วางรูปเป็นเลเยอร์…", shift(Key::O))),
+            Some((New, ("New…", "ภาพใหม่…"), cmd(Key::N))),
+            Some((Open, ("Open…", "เปิด…"), cmd(Key::O))),
+            Some((Place, ("Place Picture as Layer…", "วางรูปเป็นเลเยอร์…"), shift(Key::O))),
             None,
-            Some((Save, "บันทึกโปรเจกต์ (.ora)", cmd(Key::S))),
-            Some((SaveAs, "บันทึกเป็น…", shift(Key::S))),
-            Some((Export, "ส่งออกเป็นรูป (PNG, JPG…)", cmd(Key::E))),
+            Some((Save, ("Save Project (.ora)", "บันทึกโปรเจกต์ (.ora)"), cmd(Key::S))),
+            Some((SaveAs, ("Save As…", "บันทึกเป็น…"), shift(Key::S))),
+            Some((Export, ("Export Picture (PNG, JPG…)", "ส่งออกเป็นรูป (PNG, JPG…)"), cmd(Key::E))),
         ],
     ),
     (
-        "แก้ไข",
+        ("Edit", "แก้ไข"),
         &[
-            Some((Undo, "เลิกทำ", cmd(Key::Z))),
-            Some((Redo, "ทำซ้ำ", shift(Key::Z))),
+            Some((Undo, ("Undo", "เลิกทำ"), cmd(Key::Z))),
+            Some((Redo, ("Redo", "ทำซ้ำ"), shift(Key::Z))),
             None,
-            Some((Cut, "ตัด", cmd(Key::X))),
-            Some((Copy, "คัดลอก", cmd(Key::C))),
-            Some((Paste, "วาง", cmd(Key::V))),
+            Some((Cut, ("Cut", "ตัด"), cmd(Key::X))),
+            Some((Copy, ("Copy", "คัดลอก"), cmd(Key::C))),
+            Some((Paste, ("Paste", "วาง"), cmd(Key::V))),
             None,
-            Some((SelectAll, "เลือกทั้งหมด", cmd(Key::A))),
-            Some((Deselect, "ยกเลิกการเลือก", cmd(Key::D))),
+            Some((SelectAll, ("Select All", "เลือกทั้งหมด"), cmd(Key::A))),
+            Some((Deselect, ("Deselect", "ยกเลิกการเลือก"), cmd(Key::D))),
         ],
     ),
     (
-        "มุมมอง",
+        ("View", "มุมมอง"),
         &[
-            Some((Grid, "แสดง Grid", cmd(Key::G))),
-            Some((Snap, "Snap", None)),
-            Some((Layers, "แสดงแผงเลเยอร์", None)),
+            Some((Grid, ("Show Grid", "แสดง Grid"), cmd(Key::G))),
+            Some((Snap, ("Snap", "Snap"), None)),
+            Some((Layers, ("Show Layers Panel", "แสดงแผงเลเยอร์"), None)),
             None,
-            Some((Fit, "พอดีหน้าต่าง", cmd(Key::Num0))),
-            Some((Actual, "ขนาดจริง (100%)", cmd(Key::Num1))),
+            Some((Fit, ("Fit to Window", "พอดีหน้าต่าง"), cmd(Key::Num0))),
+            Some((Actual, ("Actual Size (100%)", "ขนาดจริง (100%)"), cmd(Key::Num1))),
+            None,
+            Some((English, ("English", "English"), None)),
+            Some((Thai, ("ไทย", "ไทย"), None)),
         ],
     ),
-    ("ภาพ", &[Some((Resize, "ปรับขนาดภาพ…", None)), Some((Crop, "ครอบตัดตามพื้นที่ที่เลือก", None))]),
+    (("Image", "ภาพ"), &[Some((Resize, ("Resize Image…", "ปรับขนาดภาพ…"), None)), Some((Crop, ("Crop to Selection", "ครอบตัดตามพื้นที่ที่เลือก"), None))]),
     (
-        "เลเยอร์",
+        ("Layer", "เลเยอร์"),
         &[
-            Some((NewLayer, "เลเยอร์ใหม่", shift(Key::N))),
-            Some((Duplicate, "ทำสำเนา", cmd(Key::J))),
+            Some((NewLayer, ("New Layer", "เลเยอร์ใหม่"), shift(Key::N))),
+            Some((Duplicate, ("Duplicate", "ทำสำเนา"), cmd(Key::J))),
             None,
-            Some((FlipX, "พลิกซ้าย-ขวา", None)),
-            Some((FlipY, "พลิกบน-ล่าง", None)),
-            Some((TurnRight, "หมุนขวา 90°", None)),
-            Some((TurnLeft, "หมุนซ้าย 90°", None)),
+            Some((FlipX, ("Flip Horizontally", "พลิกซ้าย-ขวา"), None)),
+            Some((FlipY, ("Flip Vertically", "พลิกบน-ล่าง"), None)),
+            Some((TurnRight, ("Rotate Right 90°", "หมุนขวา 90°"), None)),
+            Some((TurnLeft, ("Rotate Left 90°", "หมุนซ้าย 90°"), None)),
         ],
     ),
-    ("วิธีใช้", &[Some((Help, "เครื่องมือและปุ่มลัด", None))]),
+    (("Help", "วิธีใช้"), &[Some((Help, ("Tools and Shortcuts", "เครื่องมือและปุ่มลัด"), None))]),
 ];
 
-pub fn items() -> impl Iterator<Item = (Action, &'static str, Option<KeyboardShortcut>)> {
+pub fn items() -> impl Iterator<Item = (Action, Text, Option<KeyboardShortcut>)> {
     MENUS.iter().flat_map(|(_, items)| items.iter().flatten().copied())
 }
 
 #[cfg(target_os = "macos")]
 pub mod native {
     use super::*;
+    use crate::lang::{thai, tr};
     use eframe::egui::Context;
     use muda::accelerator::Accelerator;
     use muda::{AboutMetadata, CheckMenuItem, Menu, MenuEvent, PredefinedMenuItem as Stock, Submenu};
@@ -117,6 +126,8 @@ pub mod native {
         _menu: Menu,
         items: Vec<(Action, CheckMenuItem, (bool, bool))>,
         clicks: Receiver<MenuEvent>,
+        /// The language the menus were made in.
+        pub thai: bool,
     }
 
     impl MenuBar {
@@ -133,7 +144,7 @@ pub mod native {
             let mut items = vec![];
 
             // The stock Quit ends the app at once, unsaved work included, so this one asks first.
-            let quit = item(Quit, "ออกจาก RSPaint", cmd(Key::Q));
+            let quit = item(Quit, tr("Quit RSPaint", "ออกจาก RSPaint"), cmd(Key::Q));
             let about = AboutMetadata {
                 name: Some("RSPaint".into()),
                 version: Some(env!("CARGO_PKG_VERSION").into()),
@@ -141,33 +152,33 @@ pub mod native {
             };
             let app = Submenu::new("RSPaint", true);
             app.append_items(&[
-                &Stock::about(Some("เกี่ยวกับ RSPaint"), Some(about)),
+                &Stock::about(Some(tr("About RSPaint", "เกี่ยวกับ RSPaint")), Some(about)),
                 &Stock::separator(),
-                &Stock::services(Some("บริการ")),
+                &Stock::services(Some(tr("Services", "บริการ"))),
                 &Stock::separator(),
-                &Stock::hide(Some("ซ่อน RSPaint")),
-                &Stock::hide_others(Some("ซ่อนแอปอื่น")),
-                &Stock::show_all(Some("แสดงทั้งหมด")),
+                &Stock::hide(Some(tr("Hide RSPaint", "ซ่อน RSPaint"))),
+                &Stock::hide_others(Some(tr("Hide Others", "ซ่อนแอปอื่น"))),
+                &Stock::show_all(Some(tr("Show All", "แสดงทั้งหมด"))),
                 &Stock::separator(),
                 &quit,
             ])?;
             menu.append(&app)?;
             items.push((Quit, quit, (true, false)));
 
-            let window = Submenu::new("หน้าต่าง", true);
+            let window = Submenu::new(tr("Window", "หน้าต่าง"), true);
             window.append_items(&[
-                &Stock::minimize(Some("ย่อเก็บ")),
-                &Stock::maximize(Some("ซูม")),
-                &Stock::fullscreen(Some("เต็มหน้าจอ")),
+                &Stock::minimize(Some(tr("Minimize", "ย่อเก็บ"))),
+                &Stock::maximize(Some(tr("Zoom", "ซูม"))),
+                &Stock::fullscreen(Some(tr("Enter Full Screen", "เต็มหน้าจอ"))),
                 &Stock::separator(),
-                &Stock::bring_all_to_front(Some("นำทั้งหมดมาไว้ด้านหน้า")),
+                &Stock::bring_all_to_front(Some(tr("Bring All to Front", "นำทั้งหมดมาไว้ด้านหน้า"))),
             ])?;
             let mut last = None;
             for (i, (title, entries)) in MENUS.iter().enumerate() {
-                let sub = Submenu::new(title, true);
+                let sub = Submenu::new(tr(title.0, title.1), true);
                 for entry in *entries {
                     if let Some((action, label, keys)) = *entry {
-                        let it = item(action, label, keys);
+                        let it = item(action, tr(label.0, label.1), keys);
                         sub.append(&it)?;
                         items.push((action, it, (true, false)));
                     } else {
@@ -192,7 +203,7 @@ pub mod native {
                 let _ = send.send(e);
                 ctx.request_repaint();
             })));
-            Ok(Self { _menu: menu, items, clicks })
+            Ok(Self { _menu: menu, items, clicks, thai: thai() })
         }
 
         pub fn clicked(&self) -> Vec<Action> {
