@@ -34,6 +34,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>NSHighResolutionCapable</key><true/>
+<key>CFBundleDevelopmentRegion</key><string>en</string>
+<key>CFBundleLocalizations</key><array><string>en</string><string>th</string></array>
 </dict></plist>
 PLIST
 codesign --force --sign - RSPaint.app

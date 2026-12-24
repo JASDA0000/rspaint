@@ -1,52 +1,53 @@
 # RSPaint
 
-โปรแกรมวาดและแต่งภาพแบบ Paint เขียนด้วย Rust มีเลเยอร์ Grid และ Snap ฟรีและเปิดโค้ด (MIT)
+English | [ไทย](README.th.md)
 
-*A Paint-like image editor in Rust with layers, a grid and snapping. The interface is in Thai.*
+A Paint-like image editor written in Rust, with layers, a grid and snapping. Free and open source (MIT).
 
-![หน้าจอ RSPaint](assets/screenshot.png)
+![RSPaint window](assets/screenshot.png)
 
-## ทำอะไรได้
+## What it does
 
-- เลเยอร์: ความทึบ ล็อก ซ่อน เรียงลำดับ รวม พลิก หมุน
-- ลากไฟล์รูปมาวางเป็นเลเยอร์ แล้วย้ายหรือย่อขยายโดยดูดติด Grid ขอบ และกึ่งกลางของรูปอื่น
-- แปรง ยางลบ ถังสี ดูดสี เส้น รูปทรง และข้อความภาษาไทย
-- ขยับด้วยลูกศร กดค้างแล้วเร็วขึ้นเรื่อย ๆ
-- เก็บงานพร้อมเลเยอร์เป็น `.ora` (OpenRaster) และส่งออกเป็น PNG, JPG, WebP, BMP
+- Layers: opacity, lock, hide, reorder, merge, flip, rotate
+- Drop picture files in as layers, then move or resize them with snapping to the grid, edges and centers of other pictures
+- Brush, eraser, fill, color picker, lines, shapes and text
+- Arrow keys move a picture and speed up while held
+- English and Thai interface. It starts in your system's language and can be changed in the **View** menu
+- Saves projects with their layers as `.ora` (OpenRaster) and exports PNG, JPG, WebP and BMP
 
-รายการเครื่องมือและปุ่มลัดอยู่ในเมนู **วิธีใช้**
+All tools and shortcuts are listed in the **Help** menu.
 
-## ติดตั้ง
+## Install
 
-ดาวน์โหลดจากหน้า [Releases](https://github.com/JASDA0000/rspaint/releases)
+Download from [Releases](https://github.com/JASDA0000/rspaint/releases).
 
-**macOS:** แตกไฟล์ `RSPaint-macos.zip` แล้วลาก RSPaint ไปที่ Applications
+**macOS:** unzip `RSPaint-macos.zip` and drag RSPaint to Applications.
 
-แอปนี้ยังไม่ได้ผ่านการตรวจ (notarize) จาก Apple ครั้งแรก macOS จึงจะไม่ยอมเปิด ให้ลองเปิดหนึ่งครั้ง แล้วไปที่ System Settings → Privacy & Security → **Open Anyway** ([วิธีของ Apple](https://support.apple.com/en-us/102445)) ทำเฉพาะเมื่อดาวน์โหลดจาก repo นี้และตรวจไฟล์แล้ว
+The app is not notarized by Apple yet, so macOS refuses to open it the first time. Try to open it once, then go to System Settings → Privacy & Security → **Open Anyway** ([Apple's guide](https://support.apple.com/en-us/102445)). Only do this if you downloaded it from this repository and checked the file.
 
-**Windows:** แตกไฟล์ `RSPaint-windows-x64.zip` แล้วเปิด `rspaint.exe` ไฟล์ยังไม่ได้เซ็น SmartScreen จึงอาจเตือน
+**Windows:** unzip `RSPaint-windows-x64.zip` and open `rspaint.exe`. The file is not signed yet, so SmartScreen may warn you.
 
-**Linux:** build เองตามด้านล่าง และต้องมีฟอนต์ไทย เช่น `fonts-thai-tlwg`
+**Linux:** build it yourself as shown below. The Thai interface needs a Thai font such as `fonts-thai-tlwg`.
 
-## ตรวจว่าไฟล์เป็นของจริง
+## Check that a download is genuine
 
-ไฟล์ใน Releases สร้างโดย GitHub Actions จากโค้ดใน repo นี้ ตรวจได้ด้วย [GitHub CLI](https://cli.github.com):
+GitHub Actions builds the files in Releases from the code in this repository. Check one with the [GitHub CLI](https://cli.github.com):
 
 ```bash
 gh attestation verify RSPaint-macos.zip --repo JASDA0000/rspaint
 ```
 
-หรือเทียบค่า SHA-256 กับ `SHA256SUMS.txt`
+Or compare its SHA-256 with `SHA256SUMS.txt`.
 
-## ความเป็นส่วนตัว
+## Privacy
 
-RSPaint ไม่มีโค้ดส่งข้อมูลออกอินเทอร์เน็ต ไม่เก็บสถิติ และไม่อัปเดตตัวเอง แอปอ่านและเขียนเฉพาะไฟล์ที่คุณเลือก อ่านฟอนต์ในเครื่อง และใช้คลิปบอร์ดเมื่อคุณคัดลอกหรือวาง
+RSPaint has no code that sends data over the internet, collects no statistics and does not update itself. It reads and writes only the files you choose, reads the installed fonts, uses the clipboard when you copy or paste, and remembers the language you picked in the app's data folder.
 
-ถ้าโปรแกรมป้องกันไวรัสเตือน กรุณาเปิด Issue พร้อมชื่อโปรแกรม ชื่อที่ตรวจพบ และเวอร์ชันของ RSPaint
+If your antivirus flags it, please open an issue with the antivirus name, the detection name and the RSPaint version.
 
-## Build เอง
+## Build
 
-ต้องมี [Rust](https://rustup.rs) รุ่นล่าสุด
+You need a recent [Rust](https://rustup.rs).
 
 ```bash
 cargo run --release
@@ -56,12 +57,12 @@ cargo run --release
 cargo test
 ```
 
-สร้าง `RSPaint.app` บน macOS:
+To make `RSPaint.app` on macOS:
 
 ```bash
 ./bundle-macos.sh
 ```
 
-## สัญญาอนุญาต
+## License
 
-[MIT](LICENSE) ส่วนไลบรารีและฟอนต์ที่รวมมาด้วยอยู่ใน [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)
+[MIT](LICENSE). The libraries and fonts it includes are listed in [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt).

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod doc;
+mod lang;
 mod menu;
 mod text;
 
@@ -10,6 +11,7 @@ use eframe::egui::{
     Pos2, Rect, Sense, Shape, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2,
 };
 use egui_phosphor::regular as icons;
+use lang::tr;
 use menu::Action;
 use image::{Rgba, RgbaImage, imageops};
 use std::collections::HashMap;
@@ -43,23 +45,23 @@ enum Tool {
     Text,
 }
 
-const TOOLS: [(Tool, Key, &str, &str, &str); 10] = [
-    (Tool::Select, Key::M, icons::SELECTION, "เลือกพื้นที่", "ลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่"),
+const TOOLS: [(Tool, Key, &str, menu::Text, menu::Text); 10] = [
+    (Tool::Select, Key::M, icons::SELECTION, ("Select", "เลือกพื้นที่"), ("Drag a box, then drag inside it to lift that part onto a new layer", "ลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่")),
     (
         Tool::Move,
         Key::V,
         icons::ARROWS_OUT_CARDINAL,
-        "ย้าย / ย่อขยาย",
-        "คลิกรูปบนภาพแล้วลากได้เลย ลากมุมเพื่อย่อขยาย (Shift = ไม่ล็อกสัดส่วน)\nปุ่มลูกศรขยับทีละพิกเซล กดค้างแล้วจะเร็วขึ้นเรื่อย ๆ",
+        ("Move / Resize", "ย้าย / ย่อขยาย"),
+        ("Click a picture and drag it. Drag a corner to resize (Shift = free proportions)\nArrow keys move by one pixel and speed up while held", "คลิกรูปบนภาพแล้วลากได้เลย ลากมุมเพื่อย่อขยาย (Shift = ไม่ล็อกสัดส่วน)\nปุ่มลูกศรขยับทีละพิกเซล กดค้างแล้วจะเร็วขึ้นเรื่อย ๆ"),
     ),
-    (Tool::Brush, Key::B, icons::PAINT_BRUSH, "แปรง", "คลิกขวาวาดด้วยสีที่สอง"),
-    (Tool::Fill, Key::F, icons::PAINT_BUCKET, "ถังสี", "เทสีตามพื้นที่ที่มองเห็น ลงบนเลเยอร์ที่เลือก"),
-    (Tool::Text, Key::T, icons::TEXT_T, "ข้อความ", "คลิกตำแหน่งที่จะพิมพ์"),
-    (Tool::Eraser, Key::E, icons::ERASER, "ยางลบ", "ลบเฉพาะเลเยอร์ที่เลือก"),
-    (Tool::Pick, Key::I, icons::EYEDROPPER, "ดูดสี", "คลิกขวาเก็บเป็นสีที่สอง"),
-    (Tool::Line, Key::L, icons::LINE_SEGMENT, "เส้นตรง", "Shift = ทีละ 45°"),
-    (Tool::Rect, Key::R, icons::RECTANGLE, "สี่เหลี่ยม", "Shift = จัตุรัส"),
-    (Tool::Ellipse, Key::O, icons::CIRCLE, "วงรี", "Shift = วงกลม"),
+    (Tool::Brush, Key::B, icons::PAINT_BRUSH, ("Brush", "แปรง"), ("Right button draws with the second color", "คลิกขวาวาดด้วยสีที่สอง")),
+    (Tool::Fill, Key::F, icons::PAINT_BUCKET, ("Fill", "ถังสี"), ("Fills the area you see, on the selected layer", "เทสีตามพื้นที่ที่มองเห็น ลงบนเลเยอร์ที่เลือก")),
+    (Tool::Text, Key::T, icons::TEXT_T, ("Text", "ข้อความ"), ("Click where to type", "คลิกตำแหน่งที่จะพิมพ์")),
+    (Tool::Eraser, Key::E, icons::ERASER, ("Eraser", "ยางลบ"), ("Erases the selected layer only", "ลบเฉพาะเลเยอร์ที่เลือก")),
+    (Tool::Pick, Key::I, icons::EYEDROPPER, ("Pick color", "ดูดสี"), ("Right click picks the second color", "คลิกขวาเก็บเป็นสีที่สอง")),
+    (Tool::Line, Key::L, icons::LINE_SEGMENT, ("Line", "เส้นตรง"), ("Shift = 45° steps", "Shift = ทีละ 45°")),
+    (Tool::Rect, Key::R, icons::RECTANGLE, ("Rectangle", "สี่เหลี่ยม"), ("Shift = square", "Shift = จัตุรัส")),
+    (Tool::Ellipse, Key::O, icons::CIRCLE, ("Ellipse", "วงรี"), ("Shift = circle", "Shift = วงกลม")),
 ];
 
 /// Ribbon button sizes: one fills the ribbon's height, two of the others stack.
@@ -135,6 +137,8 @@ struct App {
     nudge: Option<Nudge>,
     show_layers: bool,
     show_help: bool,
+    /// The language came from the menu, not from the system, so remember it.
+    lang_picked: bool,
     /// Blank alert tied to our window, so that alerts slide out of it as sheets on a Mac.
     alert: rfd::MessageDialog,
     /// Menu picks waiting for the next frame.
@@ -170,7 +174,7 @@ fn is_ora(path: &Path) -> bool {
 }
 
 fn stem(path: &Path) -> String {
-    path.file_stem().map_or("รูปภาพ".into(), |s| s.to_string_lossy().into_owned())
+    path.file_stem().map_or(tr("Picture", "รูปภาพ").into(), |s| s.to_string_lossy().into_owned())
 }
 
 fn signs(v: Vec2) -> Vec2 {
@@ -198,6 +202,10 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         ui.painter().galley(line.center() - title.size() / 2.0, title, Color32::PLACEHOLDER);
     });
     ui.separator();
+}
+
+fn welcome() -> String {
+    tr("Drop picture files onto the canvas", "ลากไฟล์รูปมาวางบนภาพได้เลย").into()
 }
 
 fn complain(alert: &rfd::MessageDialog, what: &str, e: impl std::fmt::Display) {
@@ -241,12 +249,13 @@ impl App {
             nudge: None,
             show_layers: true,
             show_help: false,
+            lang_picked: false,
             alert: rfd::MessageDialog::new(),
             asked: vec![],
             #[cfg(target_os = "macos")]
             menu: None,
             dialog: None,
-            hint: "ลากไฟล์รูปมาวางบนภาพได้เลย".into(),
+            hint: welcome(),
             view: Rect::ZERO,
             origin: Pos2::ZERO,
             zoom: 1.0,
@@ -320,14 +329,14 @@ impl App {
         if !self.unsaved {
             return true;
         }
-        let (save, drop) = ("บันทึก", "ไม่บันทึก");
+        let (save, drop) = (tr("Save", "บันทึก"), tr("Don't Save", "ไม่บันทึก"));
         let answer = self
             .alert
             .clone()
             .set_level(rfd::MessageLevel::Warning)
-            .set_title("ยังไม่ได้บันทึก")
-            .set_description("บันทึกโปรเจกต์นี้ก่อนไหม? ถ้าไม่บันทึก งานที่แก้ไว้จะหายไป")
-            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(save.into(), drop.into(), "ยกเลิก".into()))
+            .set_title(tr("Unsaved changes", "ยังไม่ได้บันทึก"))
+            .set_description(tr("Save this project first? If you don't, your changes will be lost.", "บันทึกโปรเจกต์นี้ก่อนไหม? ถ้าไม่บันทึก งานที่แก้ไว้จะหายไป"))
+            .set_buttons(rfd::MessageButtons::YesNoCancelCustom(save.into(), drop.into(), tr("Cancel", "ยกเลิก").into()))
             .show();
         match answer {
             rfd::MessageDialogResult::Custom(s) if s == save => self.save(false),
@@ -346,27 +355,27 @@ impl App {
                 let full = size_of(&img);
                 let img = fit(img, Vec2::splat(MAX_SIDE as f32));
                 if size_of(&img) != full {
-                    self.hint = format!("รูปใหญ่เกินไป จึงย่อลงให้ด้านยาวเหลือ {MAX_SIDE} พิกเซล");
+                    self.hint = format!("{} {MAX_SIDE} px", tr("Picture too large. Its longer side was reduced to", "รูปใหญ่เกินไป จึงย่อลงให้ด้านยาวเหลือ"));
                 }
                 Doc::new(img)
             })
         };
         match doc {
             Ok(doc) => self.replace_doc(doc, Some(path).filter(|p| is_ora(p))),
-            Err(e) => complain(&self.alert, "เปิดไฟล์ไม่ได้", format!("{}\n{e}", path.display())),
+            Err(e) => complain(&self.alert, tr("Could not open the file", "เปิดไฟล์ไม่ได้"), format!("{}\n{e}", path.display())),
         }
     }
 
     fn ask_open(&mut self) {
         if self.may_discard()
-            && let Some(path) = rfd::FileDialog::new().add_filter("รูปภาพและโปรเจกต์", &OPEN_TYPES).pick_file()
+            && let Some(path) = rfd::FileDialog::new().add_filter(tr("Pictures and projects", "รูปภาพและโปรเจกต์"), &OPEN_TYPES).pick_file()
         {
             self.open(path);
         }
     }
 
     fn ask_place(&mut self) {
-        let files = rfd::FileDialog::new().add_filter("รูปภาพ", &OPEN_TYPES[1..]).pick_files();
+        let files = rfd::FileDialog::new().add_filter(tr("Pictures", "รูปภาพ"), &OPEN_TYPES[1..]).pick_files();
         self.place_files(files.unwrap_or_default(), self.doc.canvas().center());
     }
 
@@ -374,8 +383,8 @@ impl App {
     fn save(&mut self, elsewhere: bool) -> bool {
         self.finish_text();
         let path = self.path.clone().filter(|_| !elsewhere).or_else(|| {
-            let name = self.path.as_deref().map_or("ภาพใหม่".into(), stem);
-            let dialog = rfd::FileDialog::new().add_filter("OpenRaster (เก็บเลเยอร์)", &["ora"]);
+            let name = self.path.as_deref().map_or(tr("Untitled", "ภาพใหม่").into(), stem);
+            let dialog = rfd::FileDialog::new().add_filter(tr("OpenRaster (keeps layers)", "OpenRaster (เก็บเลเยอร์)"), &["ora"]);
             dialog.set_file_name(format!("{name}.ora")).save_file()
         });
         let Some(path) = path else { return false };
@@ -387,10 +396,10 @@ impl App {
         });
         if let Err(e) = done {
             let _ = std::fs::remove_file(&temp);
-            complain(&self.alert, "บันทึกไม่สำเร็จ", e);
+            complain(&self.alert, tr("Could not save", "บันทึกไม่สำเร็จ"), e);
             return false;
         }
-        self.hint = format!("บันทึกแล้ว: {}", path.display());
+        self.hint = format!("{}: {}", tr("Saved", "บันทึกแล้ว"), path.display());
         self.path = Some(path);
         self.unsaved = false;
         true
@@ -398,15 +407,15 @@ impl App {
 
     fn export(&mut self) {
         self.finish_text();
-        let name = self.path.as_deref().map_or("ภาพใหม่".into(), stem);
+        let name = self.path.as_deref().map_or(tr("Untitled", "ภาพใหม่").into(), stem);
         let mut dialog = rfd::FileDialog::new().set_file_name(format!("{name}.png"));
         for (label, ext) in [("PNG", "png"), ("JPEG", "jpg"), ("WebP", "webp"), ("BMP", "bmp")] {
             dialog = dialog.add_filter(label, &[ext]);
         }
         if let Some(path) = dialog.save_file() {
             match save_image(flatten(&self.doc.layers, self.doc.canvas()), &path) {
-                Ok(()) => self.hint = format!("ส่งออกแล้ว: {}", path.display()),
-                Err(e) => complain(&self.alert, "ส่งออกไม่สำเร็จ", e),
+                Ok(()) => self.hint = format!("{}: {}", tr("Exported", "ส่งออกแล้ว"), path.display()),
+                Err(e) => complain(&self.alert, tr("Could not export", "ส่งออกไม่สำเร็จ"), e),
             }
         }
     }
@@ -417,7 +426,7 @@ impl App {
         for (i, path) in files.iter().enumerate() {
             match load_image(path) {
                 Ok(img) => self.place(img, stem(path), at + Vec2::splat(24.0 * i as f32)),
-                Err(e) => complain(&self.alert, "เปิดรูปไม่ได้", format!("{}\n{e}", path.display())),
+                Err(e) => complain(&self.alert, tr("Could not open the picture", "เปิดรูปไม่ได้"), format!("{}\n{e}", path.display())),
             }
         }
     }
@@ -484,19 +493,19 @@ impl App {
             bytes: img.into_raw().into(),
         };
         if let Err(e) = arboard::Clipboard::new().and_then(|mut c| c.set_image(data)) {
-            complain(&self.alert, "คัดลอกไม่สำเร็จ", e);
+            complain(&self.alert, tr("Could not copy", "คัดลอกไม่สำเร็จ"), e);
         }
     }
 
     fn paste(&mut self) {
         let Ok(data) = arboard::Clipboard::new().and_then(|mut c| c.get_image()) else {
-            self.hint = "ไม่มีรูปในคลิปบอร์ด".into();
+            self.hint = tr("There is no picture on the clipboard", "ไม่มีรูปในคลิปบอร์ด").into();
             return;
         };
         if let Some(img) = RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()) {
             let canvas = self.doc.canvas();
             let at = Some(self.to_doc(self.view.center())).filter(|p| canvas.contains(*p));
-            self.place(img, "รูปที่วาง".into(), at.unwrap_or(canvas.center()));
+            self.place(img, tr("Pasted", "รูปที่วาง").into(), at.unwrap_or(canvas.center()));
         }
     }
 
@@ -521,7 +530,7 @@ impl App {
     fn duplicate(&mut self) {
         self.edit(|d| {
             let l = d.layer().clone();
-            let mut copy = Layer::new(format!("{} (สำเนา)", l.name), RgbaImage::new(1, 1), l.pos);
+            let mut copy = Layer::new(format!("{} {}", l.name, tr("(copy)", "(สำเนา)")), RgbaImage::new(1, 1), l.pos);
             (copy.img, copy.opacity, copy.visible) = (l.img, l.opacity, l.visible);
             d.add(copy);
         });
@@ -529,7 +538,7 @@ impl App {
 
     fn new_layer(&mut self) {
         self.edit(|d| {
-            let name = format!("เลเยอร์ {}", d.layers.len());
+            let name = format!("{} {}", tr("Layer", "เลเยอร์"), d.layers.len());
             d.add(Layer::new(name, RgbaImage::new(d.w, d.h), Pos2::ZERO));
         });
     }
@@ -609,7 +618,7 @@ impl App {
         let canvas = self.doc.canvas();
         let paints = !matches!(self.tool, Tool::Move | Tool::Pick | Tool::Text);
         if paints && !self.doc.layer().visible {
-            self.hint = "เลเยอร์นี้ถูกซ่อนอยู่ กดแสดงก่อนจึงจะวาดได้".into();
+            self.hint = tr("This layer is hidden. Show it to draw on it.", "เลเยอร์นี้ถูกซ่อนอยู่ กดแสดงก่อนจึงจะวาดได้").into();
             return;
         }
         self.lines = self.doc.snap_lines();
@@ -644,7 +653,7 @@ impl App {
             Tool::Text => {
                 let at = self.snap_point(p, free);
                 self.guides = [None; 2];
-                self.doc.add(Layer::new("ข้อความ", RgbaImage::new(1, 1), at));
+                self.doc.add(Layer::new(tr("Text", "ข้อความ"), RgbaImage::new(1, 1), at));
                 self.typing = Some(Typing { before, at, text: String::new(), focused: false, shown: None });
                 return;
             }
@@ -659,7 +668,7 @@ impl App {
                     let Some(ink) = self.active_ink() else { return };
                     Drag::Move { grab: p, from: self.doc.layer().pos, ink, lifted: false }
                 } else {
-                    self.hint = "ไม่มีรูปที่ย้ายได้ตรงนี้ (เลเยอร์ที่ล็อกต้องปลดล็อกก่อน)".into();
+                    self.hint = tr("Nothing to move here (unlock locked layers first)", "ไม่มีรูปที่ย้ายได้ตรงนี้ (เลเยอร์ที่ล็อกต้องปลดล็อกก่อน)").into();
                     return;
                 }
             }
@@ -935,6 +944,8 @@ impl App {
             Grid => self.grid_on,
             Snap => self.snap,
             Layers => self.show_layers,
+            English => !lang::thai(),
+            Thai => lang::thai(),
             _ => false,
         };
         (on, ticked)
@@ -973,6 +984,11 @@ impl App {
             Action::Layers => self.show_layers = !self.show_layers,
             Action::Fit => self.fit_view = true,
             Action::Actual => self.zoom_around(self.view.center(), 1.0 / self.zoom),
+            Action::English | Action::Thai => {
+                lang::set_thai(action == Action::Thai);
+                self.lang_picked = true;
+                self.hint = welcome();
+            }
             Action::Help => self.show_help = true,
             // Needs the window, so `ui` deals with it.
             Action::Quit => {}
@@ -989,7 +1005,7 @@ impl App {
     fn menu_bar(&mut self, ui: &mut Ui) {
         egui::MenuBar::new().ui(ui, |ui| {
             for (title, items) in menu::MENUS {
-                ui.menu_button(title, |ui| {
+                ui.menu_button(tr(title.0, title.1), |ui| {
                     for item in items {
                         let Some((action, label, keys)) = *item else {
                             ui.separator();
@@ -997,7 +1013,7 @@ impl App {
                         };
                         let (on, ticked) = self.state_of(action);
                         let keys = keys.map(|k| ui.ctx().format_shortcut(&k)).unwrap_or_default();
-                        if ui.add_enabled(on, Button::selectable(ticked, label).shortcut_text(keys)).clicked() {
+                        if ui.add_enabled(on, Button::selectable(ticked, tr(label.0, label.1)).shortcut_text(keys)).clicked() {
                             self.act(action);
                         }
                     }
@@ -1007,24 +1023,24 @@ impl App {
     }
 
     fn help_window(&mut self, ctx: &egui::Context) {
-        egui::Window::new("เครื่องมือและปุ่มลัด").open(&mut self.show_help).resizable(false).show(ctx, |ui| {
+        egui::Window::new(tr("Tools and Shortcuts", "เครื่องมือและปุ่มลัด")).open(&mut self.show_help).resizable(false).show(ctx, |ui| {
             egui::Grid::new("help").striped(true).spacing([16.0, 6.0]).show(ui, |ui| {
                 for (_, key, glyph, name, tip) in TOOLS {
                     ui.label(egui::RichText::new(glyph).size(18.0));
                     ui.strong(key.name());
-                    ui.label(name);
-                    ui.label(tip);
+                    ui.label(tr(name.0, name.1));
+                    ui.label(tr(tip.0, tip.1));
                     ui.end_row();
                 }
             });
             ui.separator();
-            ui.label("Space + ลาก หรือสองนิ้ว = เลื่อนภาพ     จีบนิ้ว = ซูม     Alt ค้าง = ปิด Snap ชั่วคราว     X = สลับสี     [ ] = ขนาดแปรง");
+            ui.label(tr("Space + drag or two fingers = pan     Pinch = zoom     Hold Alt = no snapping     X = swap colors     [ ] = brush size", "Space + ลาก หรือสองนิ้ว = เลื่อนภาพ     จีบนิ้ว = ซูม     Alt ค้าง = ปิด Snap ชั่วคราว     X = สลับสี     [ ] = ขนาดแปรง"));
         });
     }
 
     fn tool_button(&mut self, ui: &mut Ui, tool: Tool, side: f32) {
         let Some((_, key, glyph, name, tip)) = TOOLS.into_iter().find(|t| t.0 == tool) else { return };
-        if icon(ui, self.tool == tool, glyph, side, &format!("{name}  ({})", key.name()), tip).clicked() {
+        if icon(ui, self.tool == tool, glyph, side, &format!("{}  ({})", tr(name.0, name.1), key.name()), tr(tip.0, tip.1)).clicked() {
             self.finish_text();
             self.tool = tool;
             if tool != Tool::Select {
@@ -1034,7 +1050,7 @@ impl App {
     }
 
     fn ribbon(&mut self, ui: &mut Ui, busy: bool) {
-        group(ui, "ไฟล์", |ui| {
+        group(ui, tr("File", "ไฟล์"), |ui| {
             let mut quick = |ui: &mut Ui, action: Action, glyph: &str, name: &str| {
                 let keys = menu::items().find(|i| i.0 == action).and_then(|i| i.2);
                 let tip = keys.map(|k| ui.ctx().format_shortcut(&k)).unwrap_or_default();
@@ -1046,29 +1062,29 @@ impl App {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.0);
                 ui.horizontal(|ui| {
-                    quick(ui, Action::Open, icons::FOLDER_OPEN, "เปิด");
-                    quick(ui, Action::Save, icons::FLOPPY_DISK, "บันทึก");
+                    quick(ui, Action::Open, icons::FOLDER_OPEN, tr("Open", "เปิด"));
+                    quick(ui, Action::Save, icons::FLOPPY_DISK, tr("Save", "บันทึก"));
                 });
                 ui.horizontal(|ui| {
-                    quick(ui, Action::Undo, icons::ARROW_U_UP_LEFT, "เลิกทำ");
-                    quick(ui, Action::Redo, icons::ARROW_U_UP_RIGHT, "ทำซ้ำ");
+                    quick(ui, Action::Undo, icons::ARROW_U_UP_LEFT, tr("Undo", "เลิกทำ"));
+                    quick(ui, Action::Redo, icons::ARROW_U_UP_RIGHT, tr("Redo", "ทำซ้ำ"));
                 });
             });
         });
-        group(ui, "การเลือก", |ui| {
+        group(ui, tr("Selection", "การเลือก"), |ui| {
             self.tool_button(ui, Tool::Select, BIG);
             self.tool_button(ui, Tool::Move, BIG);
         });
-        group(ui, "รูปภาพ", |ui| {
+        group(ui, tr("Image", "รูปภาพ"), |ui| {
             if busy { ui.disable() }
-            if icon(ui, false, icons::IMAGE, BIG, "วางรูปเป็นเลเยอร์", "หรือลากไฟล์รูปมาวางบนภาพ").clicked() {
+            if icon(ui, false, icons::IMAGE, BIG, tr("Place picture as a layer", "วางรูปเป็นเลเยอร์"), tr("Or drop picture files onto the canvas", "หรือลากไฟล์รูปมาวางบนภาพ")).clicked() {
                 self.ask_place();
             }
             let free = !self.doc.layer().locked;
             let mut turn: Option<fn(&RgbaImage) -> RgbaImage> = None;
             let mut crop = false;
             let mut act = |ui: &mut Ui, glyph, name, f: fn(&RgbaImage) -> RgbaImage| {
-                let tip = if free { "" } else { "เลเยอร์นี้ล็อกอยู่" };
+                let tip = if free { "" } else { tr("This layer is locked", "เลเยอร์นี้ล็อกอยู่") };
                 if ui.add_enabled_ui(free, |ui| icon(ui, false, glyph, SMALL, name, tip)).inner.clicked() {
                     turn = Some(f);
                 }
@@ -1077,16 +1093,16 @@ impl App {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.0);
                 ui.horizontal(|ui| {
                     let on = self.sel.is_some();
-                    crop = ui.add_enabled_ui(on, |ui| icon(ui, false, icons::CROP, SMALL, "ครอบตัดตามพื้นที่ที่เลือก", "")).inner.clicked();
-                    act(ui, icons::ARROW_COUNTER_CLOCKWISE, "หมุนซ้าย 90°", imageops::rotate270);
-                    act(ui, icons::ARROW_CLOCKWISE, "หมุนขวา 90°", imageops::rotate90);
+                    crop = ui.add_enabled_ui(on, |ui| icon(ui, false, icons::CROP, SMALL, tr("Crop to selection", "ครอบตัดตามพื้นที่ที่เลือก"), "")).inner.clicked();
+                    act(ui, icons::ARROW_COUNTER_CLOCKWISE, tr("Rotate left 90°", "หมุนซ้าย 90°"), imageops::rotate270);
+                    act(ui, icons::ARROW_CLOCKWISE, tr("Rotate right 90°", "หมุนขวา 90°"), imageops::rotate90);
                 });
                 ui.horizontal(|ui| {
-                    if icon(ui, false, icons::RESIZE, SMALL, "ปรับขนาดภาพ", "").clicked() {
+                    if icon(ui, false, icons::RESIZE, SMALL, tr("Resize image", "ปรับขนาดภาพ"), "").clicked() {
                         self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, new: false, scale: true });
                     }
-                    act(ui, icons::FLIP_HORIZONTAL, "พลิกซ้าย-ขวา", imageops::flip_horizontal);
-                    act(ui, icons::FLIP_VERTICAL, "พลิกบน-ล่าง", imageops::flip_vertical);
+                    act(ui, icons::FLIP_HORIZONTAL, tr("Flip horizontally", "พลิกซ้าย-ขวา"), imageops::flip_horizontal);
+                    act(ui, icons::FLIP_VERTICAL, tr("Flip vertically", "พลิกบน-ล่าง"), imageops::flip_vertical);
                 });
             });
             if let Some(f) = turn {
@@ -1096,7 +1112,7 @@ impl App {
                 self.crop_to_selection();
             }
         });
-        group(ui, "เครื่องมือ", |ui| {
+        group(ui, tr("Tools", "เครื่องมือ"), |ui| {
             self.tool_button(ui, Tool::Brush, BIG);
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.0);
@@ -1107,14 +1123,14 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     self.tool_button(ui, Tool::Pick, SMALL);
-                    let tip = "แปรงและยางลบวาดสองฝั่งพร้อมกันแบบกระจก";
-                    if icon(ui, self.mirror, icons::SQUARE_SPLIT_HORIZONTAL, SMALL, "วาดสมมาตร", tip).clicked() {
+                    let tip = tr("Brush and eraser draw on both sides at once, like a mirror", "แปรงและยางลบวาดสองฝั่งพร้อมกันแบบกระจก");
+                    if icon(ui, self.mirror, icons::SQUARE_SPLIT_HORIZONTAL, SMALL, tr("Mirror drawing", "วาดสมมาตร"), tip).clicked() {
                         self.mirror = !self.mirror;
                     }
                 });
             });
         });
-        group(ui, "รูปทรง", |ui| {
+        group(ui, tr("Shapes", "รูปทรง"), |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().item_spacing = Vec2::splat(2.0);
                 ui.horizontal(|ui| {
@@ -1122,17 +1138,17 @@ impl App {
                     self.tool_button(ui, Tool::Rect, SMALL);
                     self.tool_button(ui, Tool::Ellipse, SMALL);
                 });
-                ui.checkbox(&mut self.filled, "เติมสี").on_hover_text("ระบายสีข้างในสี่เหลี่ยมและวงรี");
+                ui.checkbox(&mut self.filled, tr("Fill", "เติมสี")).on_hover_text(tr("Fill the inside of rectangles and ellipses", "ระบายสีข้างในสี่เหลี่ยมและวงรี"));
             });
         });
-        group(ui, "สี", |ui| {
+        group(ui, tr("Colors", "สี"), |ui| {
             ui.vertical(|ui| {
                 ui.spacing_mut().interact_size = vec2(40.0, 27.0);
-                for (c, tip) in self.colors.iter_mut().zip(["สีหลัก (คลิกซ้าย)", "สีที่สอง (คลิกขวา)"]) {
+                for (c, tip) in self.colors.iter_mut().zip([tr("Main color (left click)", "สีหลัก (คลิกซ้าย)"), tr("Second color (right click)", "สีที่สอง (คลิกขวา)")]) {
                     ui.color_edit_button_srgba_unmultiplied(c).on_hover_text(tip);
                 }
             });
-            if icon(ui, false, icons::ARROWS_LEFT_RIGHT, SMALL, "สลับสี  (X)", "").clicked() {
+            if icon(ui, false, icons::ARROWS_LEFT_RIGHT, SMALL, tr("Swap colors  (X)", "สลับสี  (X)"), "").clicked() {
                 self.colors.swap(0, 1);
             }
             ui.vertical(|ui| {
@@ -1152,19 +1168,19 @@ impl App {
                 }
             });
         });
-        group(ui, "Grid และ Snap", |ui| {
-            if icon(ui, self.grid_on, icons::GRID_FOUR, BIG, "แสดง Grid", "").clicked() {
+        group(ui, tr("Grid and Snap", "Grid และ Snap"), |ui| {
+            if icon(ui, self.grid_on, icons::GRID_FOUR, BIG, tr("Show grid", "แสดง Grid"), "").clicked() {
                 self.grid_on = !self.grid_on;
             }
-            let tip = "ดูดเข้า Grid (ถ้าเปิด), ขอบและกึ่งกลางภาพ และเลเยอร์อื่น\nกด Alt ค้างไว้เพื่อปิดชั่วคราว";
+            let tip = tr("Snaps to the grid (if shown), the image's edges and center, and other layers\nHold Alt to turn it off for a moment", "ดูดเข้า Grid (ถ้าเปิด), ขอบและกึ่งกลางภาพ และเลเยอร์อื่น\nกด Alt ค้างไว้เพื่อปิดชั่วคราว");
             if icon(ui, self.snap, icons::MAGNET, BIG, "Snap", tip).clicked() {
                 self.snap = !self.snap;
             }
             ui.add(egui::DragValue::new(&mut self.grid).range(2.0..=512.0).fixed_decimals(0).suffix(" px"))
-                .on_hover_text("ระยะห่างของช่อง Grid (ลากหรือดับเบิลคลิกเพื่อพิมพ์)");
+                .on_hover_text(tr("Grid spacing (drag, or double-click to type)", "ระยะห่างของช่อง Grid (ลากหรือดับเบิลคลิกเพื่อพิมพ์)"));
         });
-        group(ui, "เลเยอร์", |ui| {
-            if icon(ui, self.show_layers, icons::STACK, BIG, "แสดงแผงเลเยอร์", "").clicked() {
+        group(ui, tr("Layers", "เลเยอร์"), |ui| {
+            if icon(ui, self.show_layers, icons::STACK, BIG, tr("Show layers panel", "แสดงแผงเลเยอร์"), "").clicked() {
                 self.show_layers = !self.show_layers;
             }
         });
@@ -1189,19 +1205,19 @@ impl App {
             let tool = self.tool;
             if tool == Fill {
                 let shown = self.tolerance.to_string();
-                let name = "ความใกล้เคียงสีที่จะเท";
+                let name = tr("How similar a color must be to get filled", "ความใกล้เคียงสีที่จะเท");
                 slider(ui, true, icons::PAINT_BUCKET, name, egui::Slider::new(&mut self.tolerance, 0..=255), shown);
             } else {
                 let on = matches!(tool, Brush | Eraser | Line | Rect | Ellipse);
                 let shown = format!("{:.0} px", self.size);
                 let size = egui::Slider::new(&mut self.size, 1.0..=300.0).logarithmic(true).step_by(1.0);
-                slider(ui, on, icons::PAINT_BRUSH_BROAD, "ขนาด  ([ และ ])", size, shown);
+                slider(ui, on, icons::PAINT_BRUSH_BROAD, tr("Size  ([ and ])", "ขนาด  ([ และ ])"), size, shown);
             }
             let on = matches!(tool, Brush | Eraser | Line | Rect | Ellipse | Fill);
             let shown = format!("{:.0}%", self.opacity * 100.0);
-            slider(ui, on, icons::DROP_HALF, "ความทึบ", egui::Slider::new(&mut self.opacity, 0.01..=1.0), shown);
+            slider(ui, on, icons::DROP_HALF, tr("Opacity", "ความทึบ"), egui::Slider::new(&mut self.opacity, 0.01..=1.0), shown);
             let shown = format!("{:.0}%", self.hardness * 100.0);
-            let name = "ความคมของขอบแปรง";
+            let name = tr("Brush hardness", "ความคมของขอบแปรง");
             slider(ui, matches!(tool, Brush | Eraser), icons::FEATHER, name, egui::Slider::new(&mut self.hardness, 0.0..=1.0), shown);
         });
     }
@@ -1216,9 +1232,9 @@ impl App {
     fn layer_panel(&mut self, ui: &mut Ui) {
         ui.horizontal(|ui| {
             ui.set_height(SMALL);
-            ui.strong("เลเยอร์");
+            ui.strong(tr("Layers", "เลเยอร์"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon(ui, false, icons::PLUS, SMALL, "เลเยอร์ใหม่", "").clicked() { self.new_layer() }
+                if icon(ui, false, icons::PLUS, SMALL, tr("New layer", "เลเยอร์ใหม่"), "").clicked() { self.new_layer() }
             });
         });
         let before = self.doc.clone();
@@ -1229,11 +1245,11 @@ impl App {
             let act = |ui: &mut Ui, on: bool, glyph: &str, name: &str| {
                 ui.add_enabled_ui(on, |ui| icon(ui, false, glyph, SMALL, name, "")).inner.clicked()
             };
-            if act(ui, active + 1 < n, icons::ARROW_UP, "เลื่อนขึ้น") { swap = Some(active + 1) }
-            if act(ui, active > 0, icons::ARROW_DOWN, "เลื่อนลง") { swap = Some(active - 1) }
-            if act(ui, true, icons::COPY, "ทำสำเนา") { self.duplicate() }
-            if act(ui, visible, icons::ARROW_LINE_DOWN, "รวมกับเลเยอร์ล่าง") { self.edit(Doc::merge_down) }
-            if act(ui, n > 1, icons::TRASH, "ลบเลเยอร์") { self.remove_layer() }
+            if act(ui, active + 1 < n, icons::ARROW_UP, tr("Move up", "เลื่อนขึ้น")) { swap = Some(active + 1) }
+            if act(ui, active > 0, icons::ARROW_DOWN, tr("Move down", "เลื่อนลง")) { swap = Some(active - 1) }
+            if act(ui, true, icons::COPY, tr("Duplicate", "ทำสำเนา")) { self.duplicate() }
+            if act(ui, visible, icons::ARROW_LINE_DOWN, tr("Merge down", "รวมกับเลเยอร์ล่าง")) { self.edit(Doc::merge_down) }
+            if act(ui, n > 1, icons::TRASH, tr("Delete layer", "ลบเลเยอร์")) { self.remove_layer() }
         });
         if let Some(to) = swap {
             self.edit(|d| {
@@ -1247,7 +1263,7 @@ impl App {
         let l = self.doc.layer();
         let name = ui.add(egui::TextEdit::singleline(&mut l.name).desired_width(f32::INFINITY));
         ui.horizontal(|ui| {
-            ui.label("ความทึบ");
+            ui.label(tr("Opacity", "ความทึบ"));
             let mut percent = before.layers[before.active].opacity * 100.0;
             let slider = ui.add(egui::Slider::new(&mut percent, 0.0..=100.0).fixed_decimals(0).suffix("%"));
             if slider.changed() {
@@ -1265,7 +1281,7 @@ impl App {
                 ui.push_id(l.id, |ui| ui.horizontal(|ui| {
                     ui.set_height(30.0);
                         let eye = if l.visible { icons::EYE } else { icons::EYE_SLASH };
-                    if icon(ui, false, eye, SMALL, if l.visible { "ซ่อนเลเยอร์" } else { "แสดงเลเยอร์" }, "").clicked() {
+                    if icon(ui, false, eye, SMALL, if l.visible { tr("Hide layer", "ซ่อนเลเยอร์") } else { tr("Show layer", "แสดงเลเยอร์") }, "").clicked() {
                         l.visible = !l.visible;
                         toggled = true;
                     }
@@ -1279,7 +1295,7 @@ impl App {
                     }
                     ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                         let glyph = if l.locked { icons::LOCK } else { icons::LOCK_OPEN };
-                        if icon(ui, l.locked, glyph, SMALL, "ล็อกตำแหน่ง", "ยังวาดทับได้").clicked() {
+                        if icon(ui, l.locked, glyph, SMALL, tr("Lock position", "ล็อกตำแหน่ง"), tr("You can still draw on it", "ยังวาดทับได้")).clicked() {
                             l.locked = !l.locked;
                             toggled = true;
                         }
@@ -1301,7 +1317,7 @@ impl App {
             ui.set_height(24.0);
                         if let Some(p) = ui.ctx().pointer_latest_pos().filter(|p| self.view.contains(*p)) {
                 let p = self.to_doc(p).floor();
-                ui.label(format!("{}  {}, {}", icons::CROSSHAIR, p.x, p.y)).on_hover_text("ตำแหน่งเมาส์");
+                ui.label(format!("{}  {}, {}", icons::CROSSHAIR, p.x, p.y)).on_hover_text(tr("Mouse position", "ตำแหน่งเมาส์"));
                 ui.separator();
             }
             let shown = match (&self.drag, self.sel) {
@@ -1311,13 +1327,13 @@ impl App {
                 _ => None,
             };
             if let Some(r) = shown {
-                let text = format!("{}  {} × {} px ที่ {}, {}", icons::SELECTION, r.width(), r.height(), r.min.x, r.min.y);
-                ui.label(text).on_hover_text("ขนาดและตำแหน่งของสิ่งที่เลือก");
+                let text = format!("{}  {} × {} px {} {}, {}", icons::SELECTION, r.width(), r.height(), tr("at", "ที่"), r.min.x, r.min.y);
+                ui.label(text).on_hover_text(tr("Size and position of what is selected", "ขนาดและตำแหน่งของสิ่งที่เลือก"));
                 ui.separator();
             }
-            ui.label(format!("{}  {} × {} px", icons::FRAME_CORNERS, self.doc.w, self.doc.h)).on_hover_text("ขนาดภาพ");
+            ui.label(format!("{}  {} × {} px", icons::FRAME_CORNERS, self.doc.w, self.doc.h)).on_hover_text(tr("Image size", "ขนาดภาพ"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                if icon(ui, false, icons::CORNERS_OUT, 22.0, "พอดีหน้าต่าง", "").clicked() { self.fit_view = true }
+                if icon(ui, false, icons::CORNERS_OUT, 22.0, tr("Fit to window", "พอดีหน้าต่าง"), "").clicked() { self.fit_view = true }
                 let mut percent = self.zoom * 100.0;
                 let slider = egui::Slider::new(&mut percent, 2.0..=6400.0).logarithmic(true).fixed_decimals(0).suffix("%");
                 if ui.add(slider).changed() {
@@ -1332,20 +1348,20 @@ impl App {
         let Some(d) = &mut self.dialog else { return };
         let (mut ok, mut close) = (false, false);
         let modal = egui::Modal::new("size".into()).show(ctx, |ui| {
-            ui.heading(if d.new { "ภาพใหม่" } else { "ปรับขนาดภาพ" });
+            ui.heading(if d.new { tr("New image", "ภาพใหม่") } else { tr("Resize image", "ปรับขนาดภาพ") });
             egui::Grid::new("size").show(ui, |ui| {
-                for (label, v) in [("กว้าง", &mut d.w), ("สูง", &mut d.h)] {
+                for (label, v) in [(tr("Width", "กว้าง"), &mut d.w), (tr("Height", "สูง"), &mut d.h)] {
                     ui.label(label);
                     ui.add(egui::DragValue::new(v).range(1..=MAX_SIDE).suffix(" px"));
                     ui.end_row();
                 }
             });
             if !d.new {
-                ui.checkbox(&mut d.scale, "ย่อ/ขยายเนื้อหาตามไปด้วย");
+                ui.checkbox(&mut d.scale, tr("Scale the content too", "ย่อ/ขยายเนื้อหาตามไปด้วย"));
             }
             ui.horizontal(|ui| {
-                ok = ui.button("ตกลง").clicked();
-                close = ui.button("ยกเลิก").clicked();
+                ok = ui.button(tr("OK", "ตกลง")).clicked();
+                close = ui.button(tr("Cancel", "ยกเลิก")).clicked();
             });
         });
         ok |= ctx.input(|i| i.key_pressed(Key::Enter));
@@ -1369,7 +1385,7 @@ impl App {
     fn text_window(&mut self, ctx: &egui::Context) {
         let Some(t) = &mut self.typing else { return };
         let (mut done, mut cancel) = (false, false);
-        egui::Window::new("พิมพ์ข้อความ")
+        egui::Window::new(tr("Type text", "พิมพ์ข้อความ"))
             .collapsible(false)
             .resizable(false)
             .default_pos(self.view.center_bottom() - vec2(160.0, 190.0))
@@ -1391,8 +1407,8 @@ impl App {
                     ui.add(egui::DragValue::new(&mut self.font_size).range(4.0..=1000.0).suffix(" px"));
                 });
                 ui.horizontal(|ui| {
-                    done = ui.button("เสร็จ").clicked();
-                    cancel = ui.button("ยกเลิก").clicked();
+                    done = ui.button(tr("Done", "เสร็จ")).clicked();
+                    cancel = ui.button(tr("Cancel", "ยกเลิก")).clicked();
                 });
             });
         let now = (t.text.clone(), self.family.clone(), self.font_size, self.colors[0]);
@@ -1608,6 +1624,17 @@ fn for_text(action: Action, clipboard: impl FnOnce() -> Option<String>) -> Optio
 }
 
 impl eframe::App for App {
+    fn save(&mut self, storage: &mut dyn eframe::Storage) {
+        if self.lang_picked {
+            storage.set_string("lang", if lang::thai() { "th" } else { "en" }.into());
+        }
+    }
+
+    /// Only the language is remembered between runs.
+    fn persist_egui_memory(&self) -> bool {
+        false
+    }
+
     #[cfg(target_os = "macos")]
     fn raw_input_hook(&mut self, ctx: &egui::Context, input: &mut egui::RawInput) {
         // The menu bar takes Cmd+C and friends before the window sees them,
@@ -1671,6 +1698,11 @@ impl eframe::App for App {
         self.help_window(&ctx);
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.menu.take() {
+            if menu.thai != lang::thai()
+                && let Ok(new) = menu::native::MenuBar::new(ctx.clone())
+            {
+                menu = new;
+            }
             let typing = ctx.egui_wants_keyboard_input();
             menu.refresh(|a| {
                 let (on, ticked) = self.state_of(a);
@@ -1679,7 +1711,7 @@ impl eframe::App for App {
             self.menu = Some(menu);
         }
 
-        let name = self.path.as_deref().map_or("ภาพใหม่".into(), stem);
+        let name = self.path.as_deref().map_or(tr("Untitled", "ภาพใหม่").into(), stem);
         let mark = if self.unsaved { "• " } else { "" };
         let title = format!("{mark}{name} — RSPaint");
         if ctx.input(|i| i.viewport().title.as_ref() != Some(&title)) {
@@ -1692,6 +1724,7 @@ fn main() -> eframe::Result {
     let mut options = eframe::NativeOptions {
         viewport: egui::ViewportBuilder::default().with_inner_size([1280.0, 820.0]).with_min_inner_size([820.0, 520.0])
             .with_icon(eframe::icon_data::from_png_bytes(include_bytes!("../assets/icon.png")).expect("bundled icon")),
+        persist_window: false,
         ..Default::default()
     };
     // We bring our own menu bar.
@@ -1709,6 +1742,8 @@ fn main() -> eframe::Result {
         "RSPaint",
         options,
         Box::new(|cc| {
+            let picked = cc.storage.and_then(|s| s.get_string("lang"));
+            lang::set_thai(lang::starts_thai(picked.as_deref(), sys_locale::get_locale().as_deref()));
             let mut app = App::new();
             app.alert = app.alert.set_parent(cc);
             cc.egui_ctx.set_fonts(app.text.ui_fonts());

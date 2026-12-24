@@ -2792,6 +2792,39 @@ THE SOFTWARE.
 MIT License
 
 Used by:
+  - ron 0.12.3
+
+Copyright (c) 2017 RON developers
+
+Permission is hereby granted, free of charge, to any
+person obtaining a copy of this software and associated
+documentation files (the "Software"), to deal in the
+Software without restriction, including without
+limitation the rights to use, copy, modify, merge,
+publish, distribute, sublicense, and/or sell copies of
+the Software, and to permit persons to whom the Software
+is furnished to do so, subject to the following
+conditions:
+
+The above copyright notice and this permission notice
+shall be included in all copies or substantial portions
+of the Software.
+
+THE SOFTWARE IS PROVIDED "AS IS", WITHOUT WARRANTY OF
+ANY KIND, EXPRESS OR IMPLIED, INCLUDING BUT NOT LIMITED
+TO THE WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE AND NONINFRINGEMENT. IN NO EVENT
+SHALL THE AUTHORS OR COPYRIGHT HOLDERS BE LIABLE FOR ANY
+CLAIM, DAMAGES OR OTHER LIABILITY, WHETHER IN AN ACTION
+OF CONTRACT, TORT OR OTHERWISE, ARISING FROM, OUT OF OR
+IN CONNECTION WITH THE SOFTWARE OR THE USE OR OTHER
+DEALINGS IN THE SOFTWARE.
+
+
+================================================================================
+MIT License
+
+Used by:
   - stable_deref_trait 1.2.1
 
 Copyright (c) 2017 Robert Grosse
@@ -5336,10 +5369,12 @@ Used by:
   - concurrent-queue 2.5.0
   - displaydoc 0.2.7
   - endi 1.1.1
+  - enumn 0.1.14
   - event-listener-strategy 0.5.4
   - event-listener 5.4.2
   - fastrand 2.5.0
   - futures-lite 2.7.0
+  - home 0.5.12
   - khronos-egl 6.0.0
   - linux-raw-sys 0.12.1
   - linux-raw-sys 0.4.15
@@ -5368,6 +5403,7 @@ Used by:
   - thiserror 1.0.69
   - thiserror 2.0.24
   - typed-path 0.13.0
+  - typeid 1.0.3
   - unicode-ident 1.0.27
   - x11-dl 2.21.0
   - zbus-lockstep-macros 0.5.2

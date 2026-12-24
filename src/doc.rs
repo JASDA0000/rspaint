@@ -1,6 +1,7 @@
 //! The picture itself: layers, pixels, snapping and files. No UI in here.
 //! Every rectangle is in canvas pixels, with whole-number edges.
 
+use crate::lang::tr;
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage, imageops};
 use std::error::Error;
@@ -342,7 +343,7 @@ pub struct Doc {
 impl Doc {
     pub fn new(img: RgbaImage) -> Self {
         let (w, h) = img.dimensions();
-        let mut base = Layer::new("พื้นหลัง", img, Pos2::ZERO);
+        let mut base = Layer::new(tr("Background", "พื้นหลัง"), img, Pos2::ZERO);
         base.locked = true;
         Self { w, h, layers: vec![base], active: 0 }
     }
@@ -363,7 +364,7 @@ impl Doc {
 
     /// Moves the pixels inside `area` onto a new layer. False if there were none.
     pub fn lift(&mut self, area: Rect) -> bool {
-        let piece = Layer::new("ส่วนที่ตัด", self.layer().crop(area), area.min);
+        let piece = Layer::new(tr("Cutout", "ส่วนที่ตัด"), self.layer().crop(area), area.min);
         if piece.ink().is_none() {
             return false;
         }
@@ -463,19 +464,19 @@ impl Doc {
         let root = tree.root_element();
         let side = |key| match root.attribute(key).and_then(|v| v.parse().ok()) {
             Some(n @ 1..=MAX_SIDE) => Ok(n),
-            _ => Err(format!("ขนาดภาพในไฟล์ใช้ไม่ได้ (ต้องเป็น 1 ถึง {MAX_SIDE})")),
+            _ => Err(format!("{} 1–{MAX_SIDE}", tr("Image size in the file must be within", "ขนาดภาพในไฟล์ต้องอยู่ในช่วง"))),
         };
         let mut doc = Self { w: side("w")?, h: side("h")?, layers: vec![], active: 0 };
         let mut nodes: Vec<_> = root.descendants().filter(|n| n.has_tag_name("layer")).collect();
         nodes.reverse();
         for (i, n) in nodes.into_iter().enumerate() {
-            let file = get(n.attribute("src").ok_or("เลเยอร์ไม่มีไฟล์ภาพ")?)?;
+            let file = get(n.attribute("src").ok_or(tr("A layer has no picture", "เลเยอร์ไม่มีไฟล์ภาพ"))?)?;
             let img = ImageReader::with_format(Cursor::new(file), ImageFormat::Png).decode()?.into_rgba8();
             if img.width().max(img.height()) > MAX_SIDE {
-                return Err(format!("เลเยอร์ใหญ่เกิน {MAX_SIDE} พิกเซล").into());
+                return Err(format!("{} {MAX_SIDE} px", tr("A layer is larger than", "มีเลเยอร์ใหญ่เกิน")).into());
             }
             let at = |key| n.attribute(key).and_then(|v| v.parse::<i32>().ok()).unwrap_or(0) as f32;
-            let mut l = Layer::new(n.attribute("name").unwrap_or("เลเยอร์"), img, pos2(at("x"), at("y")));
+            let mut l = Layer::new(n.attribute("name").unwrap_or(tr("Layer", "เลเยอร์")), img, pos2(at("x"), at("y")));
             let opacity = n.attribute("opacity").and_then(|v| v.parse::<f32>().ok());
             l.opacity = opacity.filter(|o| o.is_finite()).unwrap_or(1.0).clamp(0.0, 1.0);
             l.visible = n.attribute("visibility") != Some("hidden");
@@ -485,7 +486,7 @@ impl Doc {
             }
             doc.layers.push(l);
         }
-        if doc.layers.is_empty() { Err("ไฟล์นี้ไม่มีเลเยอร์".into()) } else { Ok(doc) }
+        if doc.layers.is_empty() { Err(tr("This file has no layers", "ไฟล์นี้ไม่มีเลเยอร์").into()) } else { Ok(doc) }
     }
 }
 
