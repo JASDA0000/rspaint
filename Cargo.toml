@@ -1,0 +1,25 @@
+[package]
+name = "rspaint"
+version = "0.1.0"
+edition = "2024"
+description = "Paint-like image editor with layers, grid and snapping"
+license = "MIT"
+
+[dependencies]
+arboard = "3.7.0"
+cosmic-text = "0.19.0"
+eframe = "0.35.0"
+egui-phosphor = "0.13"
+image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
+rfd = "0.18.0"
+roxmltree = "0.21.3"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22.3", default-features = false }
+winit = { version = "0.30.13", default-features = false } # same version eframe uses
+
+# Pixel loops are unusably slow unoptimised, so `cargo run` optimises too.
+[profile.dev]
+opt-level = 2
+debug = false

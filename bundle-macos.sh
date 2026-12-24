@@ -1,0 +1,40 @@
+#!/bin/sh
+# Builds RSPaint.app next to this script. UNIVERSAL=1 makes it run on Intel Macs too.
+set -e
+cd "$(dirname "$0")"
+# Without this, file paths with your user name end up inside the app.
+export RUSTFLAGS="$RUSTFLAGS --remap-path-prefix=$HOME=/home"
+version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+out="${CARGO_TARGET_DIR:-target}"
+app=RSPaint.app/Contents
+mkdir -p "$app/MacOS" "$app/Resources"
+if [ -n "$UNIVERSAL" ]; then
+    cargo build --release --locked --target aarch64-apple-darwin --target x86_64-apple-darwin
+else
+    cargo build --release --locked
+fi
+# Remove first: overwriting the file of a running copy would crash it.
+rm -f "$app/MacOS/rspaint"
+if [ -n "$UNIVERSAL" ]; then
+    lipo -create "$out/aarch64-apple-darwin/release/rspaint" "$out/x86_64-apple-darwin/release/rspaint" \
+        -output "$app/MacOS/rspaint"
+else
+    cp "$out/release/rspaint" "$app/MacOS/rspaint"
+fi
+cp LICENSE THIRD-PARTY-LICENSES.txt "$app/Resources/"
+sips -s format icns assets/icon.png --out "$app/Resources/icon.icns" >/dev/null
+cat > "$app/Info.plist" <<PLIST
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0"><dict>
+<key>CFBundleName</key><string>RSPaint</string>
+<key>CFBundleIdentifier</key><string>${BUNDLE_ID:-local.rspaint}</string>
+<key>CFBundleExecutable</key><string>rspaint</string>
+<key>CFBundleIconFile</key><string>icon</string>
+<key>CFBundlePackageType</key><string>APPL</string>
+<key>CFBundleShortVersionString</key><string>$version</string>
+<key>NSHighResolutionCapable</key><true/>
+</dict></plist>
+PLIST
+codesign --force --sign - RSPaint.app
+echo "RSPaint.app $version พร้อมใช้"

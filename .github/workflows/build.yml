@@ -1,0 +1,77 @@
+name: build
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  test:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v7
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y fonts-thai-tlwg
+      - run: cargo test --locked
+
+  # Pushing a tag such as v0.1.0 builds the downloads and puts them in a draft release.
+  package:
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: test
+    strategy:
+      matrix:
+        os: [macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v7
+      - name: Check that the tag matches Cargo.toml
+        run: grep -qxF "version = \"${GITHUB_REF_NAME#v}\"" Cargo.toml
+      - if: runner.os == 'macOS'
+        env:
+          UNIVERSAL: 1
+          BUNDLE_ID: io.github.${{ github.repository_owner }}.rspaint
+        run: |
+          rustup target add aarch64-apple-darwin x86_64-apple-darwin
+          ./bundle-macos.sh
+          ditto -c -k --keepParent RSPaint.app RSPaint-macos.zip
+      - if: runner.os == 'Windows'
+        run: |
+          cargo build --release --locked
+          7z a RSPaint-windows-x64.zip ./target/release/rspaint.exe LICENSE THIRD-PARTY-LICENSES.txt
+      - uses: actions/upload-artifact@v7
+        with:
+          name: ${{ runner.os }}
+          path: RSPaint-*.zip
+          if-no-files-found: error
+
+  # Runs no project code, so only this job may write to the repository.
+  release:
+    needs: package
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      id-token: write
+      attestations: write
+    steps:
+      - uses: actions/download-artifact@v8
+        with:
+          merge-multiple: true
+      - run: sha256sum RSPaint-*.zip | tee SHA256SUMS.txt
+      - uses: actions/attest@v4
+        with:
+          subject-path: RSPaint-*.zip
+      - env:
+          GH_TOKEN: ${{ github.token }}
+        run: >-
+          gh release create "$GITHUB_REF_NAME" RSPaint-*.zip SHA256SUMS.txt
+          --repo "$GITHUB_REPOSITORY" --draft --generate-notes --verify-tag

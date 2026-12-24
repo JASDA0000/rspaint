@@ -1,0 +1,67 @@
+# RSPaint
+
+โปรแกรมวาดและแต่งภาพแบบ Paint เขียนด้วย Rust มีเลเยอร์ Grid และ Snap ฟรีและเปิดโค้ด (MIT)
+
+*A Paint-like image editor in Rust with layers, a grid and snapping. The interface is in Thai.*
+
+![หน้าจอ RSPaint](assets/screenshot.png)
+
+## ทำอะไรได้
+
+- เลเยอร์: ความทึบ ล็อก ซ่อน เรียงลำดับ รวม พลิก หมุน
+- ลากไฟล์รูปมาวางเป็นเลเยอร์ แล้วย้ายหรือย่อขยายโดยดูดติด Grid ขอบ และกึ่งกลางของรูปอื่น
+- แปรง ยางลบ ถังสี ดูดสี เส้น รูปทรง และข้อความภาษาไทย
+- ขยับด้วยลูกศร กดค้างแล้วเร็วขึ้นเรื่อย ๆ
+- เก็บงานพร้อมเลเยอร์เป็น `.ora` (OpenRaster) และส่งออกเป็น PNG, JPG, WebP, BMP
+
+รายการเครื่องมือและปุ่มลัดอยู่ในเมนู **วิธีใช้**
+
+## ติดตั้ง
+
+ดาวน์โหลดจากหน้า [Releases](https://github.com/JASDA0000/rspaint/releases)
+
+**macOS:** แตกไฟล์ `RSPaint-macos.zip` แล้วลาก RSPaint ไปที่ Applications
+
+แอปนี้ยังไม่ได้ผ่านการตรวจ (notarize) จาก Apple ครั้งแรก macOS จึงจะไม่ยอมเปิด ให้ลองเปิดหนึ่งครั้ง แล้วไปที่ System Settings → Privacy & Security → **Open Anyway** ([วิธีของ Apple](https://support.apple.com/en-us/102445)) ทำเฉพาะเมื่อดาวน์โหลดจาก repo นี้และตรวจไฟล์แล้ว
+
+**Windows:** แตกไฟล์ `RSPaint-windows-x64.zip` แล้วเปิด `rspaint.exe` ไฟล์ยังไม่ได้เซ็น SmartScreen จึงอาจเตือน
+
+**Linux:** build เองตามด้านล่าง และต้องมีฟอนต์ไทย เช่น `fonts-thai-tlwg`
+
+## ตรวจว่าไฟล์เป็นของจริง
+
+ไฟล์ใน Releases สร้างโดย GitHub Actions จากโค้ดใน repo นี้ ตรวจได้ด้วย [GitHub CLI](https://cli.github.com):
+
+```bash
+gh attestation verify RSPaint-macos.zip --repo JASDA0000/rspaint
+```
+
+หรือเทียบค่า SHA-256 กับ `SHA256SUMS.txt`
+
+## ความเป็นส่วนตัว
+
+RSPaint ไม่มีโค้ดส่งข้อมูลออกอินเทอร์เน็ต ไม่เก็บสถิติ และไม่อัปเดตตัวเอง แอปอ่านและเขียนเฉพาะไฟล์ที่คุณเลือก อ่านฟอนต์ในเครื่อง และใช้คลิปบอร์ดเมื่อคุณคัดลอกหรือวาง
+
+ถ้าโปรแกรมป้องกันไวรัสเตือน กรุณาเปิด Issue พร้อมชื่อโปรแกรม ชื่อที่ตรวจพบ และเวอร์ชันของ RSPaint
+
+## Build เอง
+
+ต้องมี [Rust](https://rustup.rs) รุ่นล่าสุด
+
+```bash
+cargo run --release
+```
+
+```bash
+cargo test
+```
+
+สร้าง `RSPaint.app` บน macOS:
+
+```bash
+./bundle-macos.sh
+```
+
+## สัญญาอนุญาต
+
+[MIT](LICENSE) ส่วนไลบรารีและฟอนต์ที่รวมมาด้วยอยู่ใน [THIRD-PARTY-LICENSES.txt](THIRD-PARTY-LICENSES.txt)
