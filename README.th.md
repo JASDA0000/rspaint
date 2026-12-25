@@ -21,11 +21,11 @@
 
 ดาวน์โหลดจากหน้า [Releases](https://github.com/JASDA0000/rspaint/releases)
 
-**macOS:** แตกไฟล์ `RSPaint-macos.zip` แล้วลาก RSPaint ไปที่ Applications
+**macOS:** เปิด `RSPaint-macos.dmg` แล้วลาก RSPaint ไปวางที่ Applications ใช้ได้ทั้ง Mac ชิป Apple และ Intel
 
 แอปนี้ยังไม่ได้ผ่านการตรวจ (notarize) จาก Apple ครั้งแรก macOS จึงจะไม่ยอมเปิด ให้ลองเปิดหนึ่งครั้ง แล้วไปที่ System Settings → Privacy & Security → **Open Anyway** ([วิธีของ Apple](https://support.apple.com/en-us/102445)) ทำเฉพาะเมื่อดาวน์โหลดจาก repo นี้และตรวจไฟล์แล้ว
 
-**Windows:** แตกไฟล์ `RSPaint-windows-x64.zip` แล้วเปิด `rspaint.exe` ไฟล์ยังไม่ได้เซ็น SmartScreen จึงอาจเตือน
+**Windows:** เปิด `RSPaint-windows-x64-setup.exe` ไม่ต้องใช้สิทธิ์ผู้ดูแลเครื่อง ติดตั้งแล้วมีในเมนู Start และถอนได้ที่ Settings → Apps ไฟล์ยังไม่ได้เซ็น SmartScreen จึงอาจเตือน
 
 **Linux:** build เองตามด้านล่าง และต้องมีฟอนต์ไทย เช่น `fonts-thai-tlwg`
 
@@ -34,7 +34,7 @@
 ไฟล์ใน Releases สร้างโดย GitHub Actions จากโค้ดใน repo นี้ ตรวจได้ด้วย [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify RSPaint-macos.zip --repo JASDA0000/rspaint
+gh attestation verify RSPaint-macos.dmg --repo JASDA0000/rspaint
 ```
 
 หรือเทียบค่า SHA-256 กับ `SHA256SUMS.txt`
@@ -57,7 +57,7 @@ cargo run --release
 cargo test
 ```
 
-สร้าง `RSPaint.app` บน macOS:
+สร้าง `RSPaint.app` และ `RSPaint-macos.dmg` บน macOS:
 
 ```bash
 ./bundle-macos.sh

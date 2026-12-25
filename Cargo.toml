@@ -1,6 +1,6 @@
 [package]
 name = "rspaint"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Paint-like image editor with layers, grid and snapping"
 license = "MIT"
