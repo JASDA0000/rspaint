@@ -1,5 +1,5 @@
 #!/bin/sh
-# Builds RSPaint.app next to this script. UNIVERSAL=1 makes it run on Intel Macs too.
+# Builds RSPaint.app and its installer, RSPaint-macos.dmg, next to this script. UNIVERSAL=1 makes it run on Intel Macs too.
 set -e
 cd "$(dirname "$0")"
 # Without this, file paths with your user name end up inside the app.
@@ -39,4 +39,11 @@ cat > "$app/Info.plist" <<PLIST
 </dict></plist>
 PLIST
 codesign --force --sign - RSPaint.app
+
+# The disk image shows the app beside a link to Applications to drag it onto.
+stage=$(mktemp -d)
+trap 'rm -rf "$stage"' EXIT
+ditto RSPaint.app "$stage/RSPaint.app"
+ln -s /Applications "$stage/Applications"
+hdiutil create -quiet -ov -volname RSPaint -srcfolder "$stage" -format UDZO RSPaint-macos.dmg
 echo "RSPaint.app $version พร้อมใช้"

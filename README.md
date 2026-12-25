@@ -21,11 +21,11 @@ All tools and shortcuts are listed in the **Help** menu.
 
 Download from [Releases](https://github.com/JASDA0000/rspaint/releases).
 
-**macOS:** unzip `RSPaint-macos.zip` and drag RSPaint to Applications.
+**macOS:** open `RSPaint-macos.dmg` and drag RSPaint onto Applications. It runs on Apple Silicon and Intel Macs.
 
 The app is not notarized by Apple yet, so macOS refuses to open it the first time. Try to open it once, then go to System Settings → Privacy & Security → **Open Anyway** ([Apple's guide](https://support.apple.com/en-us/102445)). Only do this if you downloaded it from this repository and checked the file.
 
-**Windows:** unzip `RSPaint-windows-x64.zip` and open `rspaint.exe`. The file is not signed yet, so SmartScreen may warn you.
+**Windows:** run `RSPaint-windows-x64-setup.exe`. It needs no administrator rights, adds RSPaint to the Start menu and can be removed in Settings → Apps. The file is not signed yet, so SmartScreen may warn you.
 
 **Linux:** build it yourself as shown below. The Thai interface needs a Thai font such as `fonts-thai-tlwg`.
 
@@ -34,7 +34,7 @@ The app is not notarized by Apple yet, so macOS refuses to open it the first tim
 GitHub Actions builds the files in Releases from the code in this repository. Check one with the [GitHub CLI](https://cli.github.com):
 
 ```bash
-gh attestation verify RSPaint-macos.zip --repo JASDA0000/rspaint
+gh attestation verify RSPaint-macos.dmg --repo JASDA0000/rspaint
 ```
 
 Or compare its SHA-256 with `SHA256SUMS.txt`.
@@ -57,7 +57,7 @@ cargo run --release
 cargo test
 ```
 
-To make `RSPaint.app` on macOS:
+To make `RSPaint.app` and `RSPaint-macos.dmg` on macOS:
 
 ```bash
 ./bundle-macos.sh
