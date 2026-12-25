@@ -10,6 +10,7 @@ A Paint-like image editor written in Rust, with layers, a grid and snapping. Fre
 
 - Layers: opacity, lock, hide, reorder, merge, flip, rotate
 - Drop picture files in as layers, then move or resize them with snapping to the grid, edges and centers of other pictures
+- Select a part and delete it with sharp or soft edges, make it vanish into the background, or pixelate it. The last two can also take only the text (no AI, all on your computer)
 - Brush, eraser, fill, color picker, lines, shapes and text
 - Arrow keys move a picture and speed up while held
 - English and Thai interface. It starts in your system's language and can be changed in the **View** menu

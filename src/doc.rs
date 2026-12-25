@@ -1,15 +1,17 @@
 //! The picture itself: layers, pixels, snapping and files. No UI in here.
 //! Every rectangle is in canvas pixels, with whole-number edges.
 
+use crate::heal;
 use crate::lang::tr;
 use eframe::egui::{Pos2, Rect, Vec2, pos2, vec2};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Rgba, RgbaImage, imageops};
 use std::error::Error;
 use std::fmt::Write as _;
+use std::hash::BuildHasher;
 use std::io::{Cursor, Read, Write as _};
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Largest canvas or layer side: the biggest texture every GPU backend accepts.
 pub const MAX_SIDE: u32 = 8192;
@@ -180,6 +182,78 @@ impl Layer {
     pub fn clear(&mut self, area: Rect) {
         let mut stroke = Stroke::new(self);
         self.paint(&mut stroke, area, Ink::Erase(1.0), |_| 1.0);
+    }
+
+    /// Clears `area` with an edge that fades out over `feather` pixels, inwards.
+    /// Sides on the edge of the canvas stay sharp, or a faint rim would be left there.
+    pub fn clear_soft(&mut self, area: Rect, feather: f32, canvas: Rect) {
+        let feather = feather.min(area.size().min_elem() / 2.0);
+        let mut fade = area;
+        if area.min.x <= canvas.min.x { fade.min.x -= feather }
+        if area.min.y <= canvas.min.y { fade.min.y -= feather }
+        if area.max.x >= canvas.max.x { fade.max.x += feather }
+        if area.max.y >= canvas.max.y { fade.max.y += feather }
+        let mut stroke = Stroke::new(self);
+        self.paint(&mut stroke, area, Ink::Erase(1.0), |p| {
+            let t = (-to_box(p, fade) / feather).clamp(0.0, 1.0);
+            t * t * (3.0 - 2.0 * t)
+        });
+    }
+
+    /// Makes `area`, or only the text in it, look like what is around it.
+    /// False, and no change, if there is nothing to work with or once `stop` is set.
+    pub fn blend(&mut self, area: Rect, only_text: bool, stop: &AtomicBool) -> bool {
+        let area = area.intersect(self.rect());
+        if !area.is_positive() {
+            return false;
+        }
+        let mut img = (*self.img).clone();
+        let done = heal::fill(&mut img, self.inside(area), only_text, stop);
+        if done {
+            self.set(img, self.pos);
+        }
+        done
+    }
+
+    /// Turns `area`, or only the text in it, into blocks of `block` pixels.
+    /// False, and no change, if there is nothing to work with.
+    pub fn pixelate(&mut self, area: Rect, block: f32, only_text: bool) -> bool {
+        let area = area.intersect(self.rect());
+        if !area.is_positive() {
+            return false;
+        }
+        // Whole blocks around the text: its outline alone could still be read.
+        let mask = only_text.then(|| heal::text(&self.img, self.inside(area), block as usize));
+        if mask == Some(None) {
+            return false;
+        }
+        let blocks = (area.size() / block).ceil();
+        let mut small = resize(&self.crop(area), blocks.x as u32, blocks.y as u32);
+        // Plain averages of text can be worked back, so swap some neighbours, never the same way.
+        let dice = std::hash::RandomState::new();
+        for (x, y) in cells(Rect::from_min_size(Pos2::ZERO, blocks)) {
+            let (nx, ny) = [(x, y), (x + 1, y), (x, y + 1)][(dice.hash_one((x, y)) % 3) as usize];
+            if nx < small.width() && ny < small.height() {
+                let (a, b) = (*small.get_pixel(x, y), *small.get_pixel(nx, ny));
+                small.put_pixel(x, y, b);
+                small.put_pixel(nx, ny, a);
+            }
+        }
+        let origin = (area.min - self.pos).to_pos2();
+        let img = self.pixels();
+        for (i, (x, y)) in cells(Rect::from_min_size(Pos2::ZERO, area.size())).enumerate() {
+            if mask.as_ref().is_none_or(|m| m.as_ref().is_some_and(|m| m[i])) {
+                let px = *small.get_pixel((x as f32 / block) as u32, (y as f32 / block) as u32);
+                img.put_pixel(origin.x as u32 + x, origin.y as u32 + y, px);
+            }
+        }
+        true
+    }
+
+    /// `area` in the layer's own pixels: x, y, width, height.
+    fn inside(&self, area: Rect) -> [u32; 4] {
+        let (at, size) = (area.min - self.pos, area.size());
+        [at.x, at.y, size.x, size.y].map(|v| v as u32)
     }
 
     /// Stretches the part inside `from` to fill `to`; the rest of the layer is dropped.
@@ -563,6 +637,34 @@ mod tests {
         assert_eq!(l.img.get_pixel(1, 1), l.img.get_pixel(5, 5));
         s.restore(&mut l, rect(0.0, 0.0, 10.0, 10.0));
         assert!(l.img.pixels().all(|p| *p == WHITE));
+    }
+
+    #[test]
+    fn soft_clearing_fades_inwards_but_not_at_the_canvas_edge() {
+        let mut l = Layer::new("", solid(100, 60, Rgba([9, 9, 9, 255])), Pos2::ZERO);
+        let canvas = l.rect();
+        l.clear_soft(rect(0.0, 10.0, 60.0, 50.0), 10.0, canvas);
+        let alpha = |x, y| l.img.get_pixel(x, y)[3];
+        assert_eq!((alpha(0, 30), alpha(30, 30)), (0, 0));
+        let edge: Vec<_> = (48..61).map(|x| alpha(x, 30)).collect();
+        assert!(edge.is_sorted() && edge[0] == 0 && edge[6] > 60 && edge[6] < 200, "{edge:?}");
+        assert_eq!((alpha(60, 30), alpha(30, 9), alpha(30, 50)), (255, 255, 255));
+    }
+
+    #[test]
+    fn pixelating_hides_text_and_can_leave_the_rest() {
+        let mut img = solid(80, 40, Rgba([255; 4]));
+        for y in 10..26 { img.put_pixel(30, y, Rgba([0, 0, 0, 255])) }
+        for y in 0..40 { img.put_pixel(70, y, Rgba([0, 0, 0, 255])) }
+        for only_text in [false, true] {
+            let mut l = Layer::new("", img.clone(), pos2(5.0, 5.0));
+            assert!(l.pixelate(rect(5.0, 5.0, 65.0, 45.0), 8.0, only_text));
+            assert!(l.img.enumerate_pixels().all(|(x, _, p)| x >= 60 || p[0] > 100), "the stroke is gone");
+            assert!(l.img.enumerate_pixels().any(|(x, _, p)| x < 60 && p[0] < 250), "but not without a trace");
+            assert!(l.img.enumerate_pixels().all(|(x, y, p)| x < 60 || p == img.get_pixel(x, y)));
+        }
+        let mut blank = Layer::new("", solid(80, 40, Rgba([255; 4])), Pos2::ZERO);
+        assert!(!blank.pixelate(rect(0.0, 0.0, 60.0, 40.0), 8.0, true));
     }
 
     #[test]
