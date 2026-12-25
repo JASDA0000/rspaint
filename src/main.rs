@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
 mod doc;
+mod heal;
 mod lang;
 mod menu;
 mod text;
@@ -16,6 +17,9 @@ use menu::Action;
 use image::{Rgba, RgbaImage, imageops};
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, mpsc};
+use std::time::Duration;
 use text::TextEngine;
 
 /// How near, in screen points, an object must come before it snaps.
@@ -45,14 +49,34 @@ enum Tool {
     Text,
 }
 
+/// What Delete does to the selected part.
+#[derive(Clone, Copy, PartialEq)]
+enum Erase {
+    Clear,
+    Soft,
+    Blend,
+    BlendText,
+    Pixelate,
+    PixelateText,
+}
+
+const ERASES: [(Erase, menu::Text, menu::Text); 6] = [
+    (Erase::Clear, ("Transparent", "โปร่งใส"), ("Leaves a hole with sharp edges", "ลบเป็นช่องโปร่งใส ขอบคม")),
+    (Erase::Soft, ("Soft edge", "ขอบฟุ้ง"), ("Leaves a hole whose edges fade out", "ลบเป็นช่องโปร่งใส ขอบค่อย ๆ จาง")),
+    (Erase::Blend, ("Blend in", "เนียนกับพื้นหลัง"), ("Fills the hole with what is around it. Select a little more than what should go", "เติมด้วยสีและลายจากบริเวณรอบ ๆ เลือกให้เกินสิ่งที่จะลบเล็กน้อย")),
+    (Erase::BlendText, ("Blend in text", "เนียนแค่ข้อความ"), ("Removes only the text and keeps the background", "ลบเฉพาะตัวหนังสือ พื้นหลังอยู่เหมือนเดิม")),
+    (Erase::Pixelate, ("Pixelate", "เบลอเป็นเม็ด"), ("Hides what is there behind blocks. For passwords and the like use Blend in or Transparent", "บังด้วยเม็ดสี ถ้าเป็นรหัสผ่านหรือข้อมูลลับ ให้ใช้เนียนกับพื้นหลังหรือโปร่งใสแทน")),
+    (Erase::PixelateText, ("Pixelate text", "เบลอแค่ข้อความ"), ("Hides only the text behind blocks. For passwords and the like use Blend in or Transparent", "บังเฉพาะตัวหนังสือด้วยเม็ดสี ถ้าเป็นรหัสผ่านหรือข้อมูลลับ ให้ใช้เนียนกับพื้นหลังหรือโปร่งใสแทน")),
+];
+
 const TOOLS: [(Tool, Key, &str, menu::Text, menu::Text); 10] = [
-    (Tool::Select, Key::M, icons::SELECTION, ("Select", "เลือกพื้นที่"), ("Drag a box, then drag inside it to lift that part onto a new layer", "ลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่")),
+    (Tool::Select, Key::M, icons::SELECTION, ("Select", "เลือกพื้นที่"), ("Drag a box, then drag inside it to lift that part onto a new layer\nBackspace deletes it the way picked beside this button\nPick another way afterwards and the result follows", "ลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่\nBackspace ลบส่วนนั้นตามโหมดที่เลือกไว้ข้างปุ่มนี้\nลบแล้วเปลี่ยนโหมดหรือค่า px ได้ ผลจะเปลี่ยนตามทันที")),
     (
         Tool::Move,
         Key::V,
         icons::ARROWS_OUT_CARDINAL,
         ("Move / Resize", "ย้าย / ย่อขยาย"),
-        ("Click a picture and drag it. Drag a corner to resize (Shift = free proportions)\nArrow keys move by one pixel and speed up while held", "คลิกรูปบนภาพแล้วลากได้เลย ลากมุมเพื่อย่อขยาย (Shift = ไม่ล็อกสัดส่วน)\nปุ่มลูกศรขยับทีละพิกเซล กดค้างแล้วจะเร็วขึ้นเรื่อย ๆ"),
+        ("Click a picture and drag it. Drag a corner to resize (Shift = free proportions)\nArrow keys move by one pixel and speed up while held\nBackspace deletes the picture", "คลิกรูปบนภาพแล้วลากได้เลย ลากมุมเพื่อย่อขยาย (Shift = ไม่ล็อกสัดส่วน)\nปุ่มลูกศรขยับทีละพิกเซล กดค้างแล้วจะเร็วขึ้นเรื่อย ๆ\nBackspace ลบรูปที่เลือก"),
     ),
     (Tool::Brush, Key::B, icons::PAINT_BRUSH, ("Brush", "แปรง"), ("Right button draws with the second color", "คลิกขวาวาดด้วยสีที่สอง")),
     (Tool::Fill, Key::F, icons::PAINT_BUCKET, ("Fill", "ถังสี"), ("Fills the area you see, on the selected layer", "เทสีตามพื้นที่ที่มองเห็น ลงบนเลเยอร์ที่เลือก")),
@@ -97,12 +121,104 @@ fn nudge_speed(t: f32) -> f32 {
     (20.0 + 250.0 * t * t).min(1500.0)
 }
 
+/// Common sizes to start a new image with, by what they are for.
+const SIZES: [(menu::Text, &[(menu::Text, [u32; 2])]); 3] = [
+    (
+        ("Screen", "หน้าจอ"),
+        &[
+            (("HD", "HD"), [1280, 720]),
+            (("Full HD", "Full HD"), [1920, 1080]),
+            (("4K", "4K"), [3840, 2160]),
+            (("Icon", "ไอคอน"), [512, 512]),
+        ],
+    ),
+    (
+        ("Social media", "โซเชียลมีเดีย"),
+        &[
+            (("Square post", "โพสต์จัตุรัส"), [1080, 1080]),
+            (("Portrait post", "โพสต์แนวตั้ง"), [1080, 1350]),
+            (("Story", "สตอรี่"), [1080, 1920]),
+        ],
+    ),
+    (
+        ("Print, 300 dpi", "งานพิมพ์ 300 dpi"),
+        &[
+            (("A4", "A4"), [2480, 3508]),
+            (("A5", "A5"), [1748, 2480]),
+            (("Photo 4×6 in", "รูปถ่าย 4×6 นิ้ว"), [1200, 1800]),
+        ],
+    ),
+];
+
+/// Size of the picture on the clipboard, shrunk like pasting does if it is too large.
+fn clip_size() -> Option<[u32; 2]> {
+    let img = arboard::Clipboard::new().and_then(|mut c| c.get_image()).ok()?;
+    let size = vec2(img.width as f32, img.height as f32);
+    let size = size * (MAX_SIDE as f32 / size.max_elem()).min(1.0);
+    Some([size.x, size.y].map(|v| v.round().max(1.0) as u32))
+}
+
 struct SizeDialog {
     w: u32,
     h: u32,
+    /// Size of the picture on the clipboard.
+    clip: Option<[u32; 2]>,
     new: bool,
     scale: bool,
 }
+
+impl SizeDialog {
+    /// The sizes to pick from. True if one was double-clicked, which also creates the image.
+    fn sizes(&mut self, ui: &mut Ui) -> bool {
+        let soft = ui.visuals().text_color().gamma_multiply(0.85);
+        let mut done = false;
+        let mut choice = |ui: &mut Ui, name: &str, [w, h]: [u32; 2]| {
+            // Turned sideways it is still the same size.
+            let on = [w, h] == [self.w, self.h] || [h, w] == [self.w, self.h];
+            let color = if on { ui.visuals().selection.stroke.color } else { soft };
+            let size = egui::RichText::new(format!("{w} × {h}")).color(color);
+            let r = ui.add(Button::selectable(on, name).right_text(size).min_size(vec2(ui.available_width(), 26.0)));
+            if r.clicked() {
+                [self.w, self.h] = [w, h];
+            }
+            done |= r.double_clicked();
+        };
+        let title = |ui: &mut Ui, text: &str| {
+            ui.add_space(8.0);
+            ui.label(egui::RichText::new(text).size(11.0).color(soft));
+        };
+        if let Some(size) = self.clip {
+            choice(ui, tr("Picture on the clipboard", "รูปในคลิปบอร์ด"), size);
+        } else {
+            ui.label(egui::RichText::new(tr("Copy a picture to use its size here", "คัดลอกรูปไว้ เพื่อใช้ขนาดของรูปนั้นที่นี่")).color(soft));
+        }
+        for (name, sizes) in SIZES {
+            title(ui, tr(name.0, name.1));
+            for (name, size) in sizes { choice(ui, tr(name.0, name.1), *size) }
+        }
+        done
+    }
+
+    /// A sheet in the shape of the new image.
+    fn preview(&self, ui: &mut Ui) {
+        let (space, _) = ui.allocate_exact_size(vec2(200.0, 256.0), Sense::hover());
+        ui.painter().rect_filled(space, 4.0, Color32::from_gray(if ui.visuals().dark_mode { 40 } else { 190 }));
+        let size = vec2(self.w as f32, self.h as f32);
+        let size = (size * ((space.size() - Vec2::splat(32.0)) / size).min_elem()).max(Vec2::splat(1.0));
+        let sheet = Rect::from_center_size(space.center(), size);
+        ui.painter().rect_filled(sheet, 0.0, Color32::WHITE);
+        ui.painter().rect_stroke(sheet, 0.0, (1.0, Color32::from_gray(110)), StrokeKind::Outside);
+    }
+}
+
+struct Filling {
+    erase: Erase,
+    result: mpsc::Receiver<(Layer, bool)>,
+    stop: Arc<AtomicBool>,
+}
+
+/// A deletion that takes longer than this shows that it is being worked on.
+const QUICK: Duration = Duration::from_millis(if cfg!(test) { 60_000 } else { 150 });
 
 struct App {
     doc: Doc,
@@ -129,6 +245,16 @@ struct App {
     snap: bool,
 
     sel: Option<Rect>,
+    erase: Erase,
+    /// Width of a soft edge.
+    feather: f32,
+    /// Size of the blocks when pixelating.
+    block: f32,
+    /// The last deletion, while it can still follow the settings: where, on which layer,
+    /// and whether it changed anything.
+    erased: Option<(Rect, u64, bool)>,
+    /// A deletion that is still being worked out. Nothing else can be done meanwhile.
+    filling: Option<Filling>,
     /// The gesture in progress and the document as it was before it.
     drag: Option<(Drag, Doc)>,
     lines: [Vec<f32>; 2],
@@ -165,8 +291,18 @@ struct App {
     checker: Option<TextureHandle>,
 }
 
+const WHITE: Rgba<u8> = Rgba([255; 4]);
+
+/// `layer` on a white background of its size. What is erased from it shows white, and
+/// erasing or removing the background makes the picture transparent.
+fn on_white(layer: Layer) -> Doc {
+    let mut doc = Doc::new(RgbaImage::from_pixel(layer.img.width(), layer.img.height(), WHITE));
+    doc.add(layer);
+    doc
+}
+
 fn paper(w: u32, h: u32) -> Doc {
-    Doc::new(RgbaImage::from_pixel(w, h, Rgba([255; 4])))
+    on_white(Layer::new(format!("{} 1", tr("Layer", "เลเยอร์")), RgbaImage::new(w, h), Pos2::ZERO))
 }
 
 fn is_ora(path: &Path) -> bool {
@@ -201,7 +337,7 @@ fn group(ui: &mut Ui, title: &str, add: impl FnOnce(&mut Ui)) {
         let (line, _) = ui.allocate_exact_size(vec2(content.response.rect.width().max(title.size().x), 14.0), Sense::hover());
         ui.painter().galley(line.center() - title.size() / 2.0, title, Color32::PLACEHOLDER);
     });
-    ui.separator();
+    ui.add(egui::Separator::default().spacing(2.0));
 }
 
 fn welcome() -> String {
@@ -242,6 +378,11 @@ impl App {
             grid: 32.0,
             snap: true,
             sel: None,
+            erase: Erase::Clear,
+            feather: 20.0,
+            block: 10.0,
+            erased: None,
+            filling: None,
             drag: None,
             lines: [vec![], vec![]],
             guides: [None; 2],
@@ -274,6 +415,7 @@ impl App {
     // ---- Undo ----
 
     fn commit(&mut self, before: Doc) {
+        self.erased = None;
         self.undo.push(before);
         self.redo.clear();
         self.unsaved = true;
@@ -307,6 +449,7 @@ impl App {
         if let Some(doc) = from.pop() {
             to.push(std::mem::replace(&mut self.doc, doc));
             self.sel = None;
+            self.erased = None;
             self.unsaved = true;
         }
     }
@@ -320,6 +463,7 @@ impl App {
         self.redo.clear();
         self.unsaved = false;
         self.sel = None;
+        self.erased = None;
         self.fit_view = true;
     }
 
@@ -357,7 +501,13 @@ impl App {
                 if size_of(&img) != full {
                     self.hint = format!("{} {MAX_SIDE} px", tr("Picture too large. Its longer side was reduced to", "รูปใหญ่เกินไป จึงย่อลงให้ด้านยาวเหลือ"));
                 }
-                Doc::new(img)
+                if img.pixels().any(|p| p[3] < 255) {
+                    // White under it would be saved into a picture that is meant to be transparent.
+                    return Doc::new(img);
+                }
+                let mut picture = Layer::new(stem(&path), img, Pos2::ZERO);
+                picture.locked = true;
+                on_white(picture)
             })
         };
         match doc {
@@ -461,7 +611,7 @@ impl App {
             self.dropped.extend(files);
             self.dropped_at = now;
         }
-        if self.dropped.is_empty() {
+        if self.dropped.is_empty() || self.filling.is_some() {
             return;
         }
         // The pointer is not reported while files are dragged in, so the drop spot
@@ -509,12 +659,136 @@ impl App {
         }
     }
 
-    /// Clears the selection, or with nothing selected removes the layer being moved.
-    fn delete(&mut self) {
+    /// Deletes the selected part, or with nothing selected removes the layer being moved.
+    /// Cutting always uses `Clear`, so that pasting puts back exactly what was there.
+    /// True if that changed the picture.
+    fn delete(&mut self, erase: Erase) -> bool {
         if let Some(area) = self.sel {
-            self.edit(|d| d.layer().clear(area));
+            if erase == Erase::Clear {
+                self.edit(|d| d.layer().clear(area));
+                return true;
+            }
+            self.start_fill(erase, area);
+            return self.finish_fill(QUICK);
         } else if self.tool == Tool::Move {
             self.remove_layer();
+        }
+        false
+    }
+
+    /// Deletes the selected part in the chosen way; until something else is done, `redo_erase`
+    /// can change it. With nothing selected the whole picture goes, whatever the tool.
+    fn erase(&mut self) {
+        if self.sel.is_none() {
+            self.hint = format!("{}: {}", tr("Deleted (Undo brings it back)", "ลบแล้ว (เลิกทำเพื่อเอากลับมา)"), self.doc.layer().name);
+            if self.doc.layers.len() > 1 {
+                self.remove_layer();
+            } else {
+                // There is always one layer, so empty it.
+                self.edit(|d| {
+                    let all = d.layer().rect();
+                    d.layer().clear(all);
+                });
+            }
+            return;
+        }
+        let done = self.delete(self.erase);
+        self.erased = self.sel.map(|area| (area, self.doc.layer().id, done));
+    }
+
+    /// The way of deleting was changed: does the last deletion over in the new way.
+    fn redo_erase(&mut self) {
+        let Some((area, id, done)) = self.erased else { return };
+        let busy = self.filling.is_some() || self.drag.is_some() || self.nudge.is_some() || self.typing.is_some();
+        if busy || self.sel != Some(area) || self.doc.layer().id != id {
+            return;
+        }
+        if done && let Some(before) = self.undo.pop() {
+            // Put back only the pixels, to keep changes that are no undo step of their own.
+            let old = &before.layers[before.active];
+            let l = self.doc.layer();
+            (l.img, l.rev, l.pos) = (old.img.clone(), old.rev, old.pos);
+            self.unsaved = true;
+        }
+        self.hint.clear();
+        self.erase();
+    }
+
+    /// Deletes on the side, on a copy of the layer, so that the window does not freeze.
+    fn start_fill(&mut self, erase: Erase, area: Rect) {
+        let (mut l, canvas) = (self.doc.layer().clone(), self.doc.canvas());
+        let (feather, block) = (self.feather, self.block);
+        let stop = Arc::new(AtomicBool::new(false));
+        let (stopped, (send, result)) = (stop.clone(), mpsc::channel());
+        std::thread::spawn(move || {
+            let done = match erase {
+                Erase::Clear => { l.clear(area); true }
+                Erase::Soft => { l.clear_soft(area, feather, canvas); true }
+                Erase::Blend | Erase::BlendText => l.blend(area, erase == Erase::BlendText, &stopped),
+                Erase::Pixelate | Erase::PixelateText => l.pixelate(area, block, erase == Erase::PixelateText),
+            };
+            // Nobody listens any more after Cancel.
+            let _ = send.send((l, done));
+        });
+        self.hint.clear();
+        self.filling = Some(Filling { erase, result, stop });
+    }
+
+    /// Puts the result in if it comes within `wait`. True if that changed the picture.
+    fn finish_fill(&mut self, wait: Duration) -> bool {
+        let Some(filling) = &self.filling else { return false };
+        let (erase, result) = (filling.erase, filling.result.recv_timeout(wait));
+        if matches!(result, Err(mpsc::RecvTimeoutError::Timeout)) {
+            return false;
+        }
+        self.filling = None;
+        match result {
+            Ok((l, true)) => {
+                self.edit(|d| *d.layer() = l);
+                self.erased = self.sel.map(|area| (area, self.doc.layer().id, true));
+                return true;
+            }
+            Ok(_) if matches!(erase, Erase::BlendText | Erase::PixelateText) => {
+                self.hint = tr("Found no text there on this layer", "ไม่พบข้อความตรงนี้บนเลเยอร์ที่เลือก").into();
+            }
+            Ok(_) => self.hint = tr("Nothing around it on this layer to fill it with", "รอบ ๆ บนเลเยอร์นี้ไม่มีภาพให้นำมาเติม").into(),
+            Err(_) => self.hint = tr("Could not delete this part", "ลบส่วนนี้ไม่สำเร็จ").into(),
+        }
+        false
+    }
+
+    fn cancel_fill(&mut self) {
+        if let Some(filling) = self.filling.take() {
+            filling.stop.store(true, Ordering::Relaxed);
+            self.erased = None;
+            self.hint = tr("Cancelled, nothing was deleted", "ยกเลิกแล้ว ไม่มีอะไรถูกลบ").into();
+        }
+    }
+
+    fn filling_window(&mut self, ctx: &egui::Context) {
+        if self.filling.is_none() {
+            return;
+        }
+        // Only now, so that a key pressed before the result shows does not act on it.
+        self.finish_fill(Duration::ZERO);
+        if self.filling.is_none() {
+            ctx.request_repaint();
+            return;
+        }
+        let mut cancel = ctx.input(|i| i.key_pressed(Key::Escape));
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20.0);
+        egui::Modal::new("filling".into()).frame(frame).show(ctx, |ui| {
+            ui.horizontal(|ui| {
+                ui.set_min_height(32.0);
+                // It keeps the window drawing, which is when the result gets picked up.
+                ui.spinner();
+                ui.label(tr("Deleting…", "กำลังลบ…"));
+                ui.add_space(24.0);
+                cancel |= ui.add(Button::new(tr("Cancel", "ยกเลิก")).min_size(vec2(80.0, 32.0))).clicked();
+            });
+        });
+        if cancel {
+            self.cancel_fill();
         }
     }
 
@@ -664,6 +938,8 @@ impl App {
                     Drag::Resize { anchor, corner, ink, to: ink }
                 } else if let Some(i) = self.layer_at(p) {
                     self.doc.active = i;
+                    // Now the picture is what is selected, so that is what Backspace deletes.
+                    self.sel = None;
                     self.lines = self.doc.snap_lines();
                     let Some(ink) = self.active_ink() else { return };
                     Drag::Move { grab: p, from: self.doc.layer().pos, ink, lifted: false }
@@ -863,11 +1139,15 @@ impl App {
             }
         });
         if copy || cut { self.copy() }
-        if cut { self.delete() }
+        if cut { self.delete(Erase::Clear); }
         if paste { self.paste() }
 
+        // Only a fresh press: holding the key would delete one layer after another.
+        let delete = ctx.input(|i| i.events.iter().any(|e| {
+            matches!(e, Event::Key { key: Key::Delete | Key::Backspace, pressed: true, repeat: false, modifiers, .. } if modifiers.is_none())
+        }));
+        if delete { self.erase() }
         let pressed = |k: Key| ctx.input_mut(|i| i.consume_key(Modifiers::NONE, k));
-        if pressed(Key::Delete) || pressed(Key::Backspace) { self.delete() }
         if pressed(Key::X) { self.colors.swap(0, 1) }
         if pressed(Key::OpenBracket) { self.size = (self.size / 1.25).floor().max(1.0) }
         if pressed(Key::CloseBracket) { self.size = (self.size * 1.25).ceil().min(300.0) }
@@ -916,7 +1196,10 @@ impl App {
 
     fn ask_new(&mut self) {
         if self.may_discard() {
-            self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, new: true, scale: false });
+            let clip = clip_size();
+            // Whoever copied a picture most likely wants to paste it into the new image.
+            let [w, h] = clip.unwrap_or([self.doc.w, self.doc.h]);
+            self.dialog = Some(SizeDialog { w, h, clip, new: true, scale: false });
         }
     }
 
@@ -931,7 +1214,7 @@ impl App {
     /// Whether a menu item can be used now, and whether it is ticked.
     fn state_of(&self, action: Action) -> (bool, bool) {
         use Action::*;
-        let idle = self.typing.is_none() && self.dialog.is_none() && self.drag.is_none();
+        let idle = self.typing.is_none() && self.dialog.is_none() && self.filling.is_none() && self.drag.is_none();
         let on = match action {
             Quit => true,
             Undo => idle && !self.undo.is_empty(),
@@ -963,14 +1246,14 @@ impl App {
             Action::Redo => self.step(false),
             Action::Cut => {
                 self.copy();
-                self.delete();
+                self.delete(Erase::Clear);
             }
             Action::Copy => self.copy(),
             Action::Paste => self.paste(),
             Action::SelectAll => self.select_all(),
             Action::Deselect => self.sel = None,
             Action::Resize => {
-                self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, new: false, scale: true });
+                self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, clip: None, new: false, scale: true });
             }
             Action::Crop => self.crop_to_selection(),
             Action::NewLayer => self.new_layer(),
@@ -1074,6 +1357,30 @@ impl App {
         group(ui, tr("Selection", "การเลือก"), |ui| {
             self.tool_button(ui, Tool::Select, BIG);
             self.tool_button(ui, Tool::Move, BIG);
+            let old = (self.erase, self.feather, self.block);
+            ui.vertical(|ui| {
+                ui.add_space(4.0);
+                ui.horizontal(|ui| {
+                    ui.spacing_mut().interact_size.x = 36.0;
+                    ui.label(egui::RichText::new(tr("When deleting", "เมื่อกดลบ")).size(11.0));
+                    let blocks = matches!(self.erase, Erase::Pixelate | Erase::PixelateText);
+                    let (value, range, tip) = if blocks {
+                        (&mut self.block, 4.0..=100.0, tr("Size of the blocks (drag, or double-click to type)", "ขนาดของเม็ดสี (ลากหรือดับเบิลคลิกเพื่อพิมพ์)"))
+                    } else {
+                        (&mut self.feather, 1.0..=200.0, tr("Width of the soft edge (drag, or double-click to type)", "ความกว้างของขอบฟุ้ง (ลากหรือดับเบิลคลิกเพื่อพิมพ์)"))
+                    };
+                    ui.add_enabled(blocks || self.erase == Erase::Soft, egui::DragValue::new(value).range(range).fixed_decimals(0).suffix(" px")).on_hover_text(tip);
+                });
+                let (_, name, tip) = ERASES[self.erase as usize];
+                egui::ComboBox::from_id_salt("erase").selected_text(tr(name.0, name.1)).width(120.0).show_ui(ui, |ui| {
+                    for (erase, name, tip) in ERASES {
+                        ui.selectable_value(&mut self.erase, erase, tr(name.0, name.1)).on_hover_text(tr(tip.0, tip.1));
+                    }
+                }).response.on_hover_text(tr(tip.0, tip.1));
+            });
+            if old != (self.erase, self.feather, self.block) {
+                self.redo_erase();
+            }
         });
         group(ui, tr("Image", "รูปภาพ"), |ui| {
             if busy { ui.disable() }
@@ -1099,7 +1406,7 @@ impl App {
                 });
                 ui.horizontal(|ui| {
                     if icon(ui, false, icons::RESIZE, SMALL, tr("Resize image", "ปรับขนาดภาพ"), "").clicked() {
-                        self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, new: false, scale: true });
+                        self.dialog = Some(SizeDialog { w: self.doc.w, h: self.doc.h, clip: None, new: false, scale: true });
                     }
                     act(ui, icons::FLIP_HORIZONTAL, tr("Flip horizontally", "พลิกซ้าย-ขวา"), imageops::flip_horizontal);
                     act(ui, icons::FLIP_VERTICAL, tr("Flip vertically", "พลิกบน-ล่าง"), imageops::flip_vertical);
@@ -1152,15 +1459,15 @@ impl App {
                 self.colors.swap(0, 1);
             }
             ui.vertical(|ui| {
-                ui.spacing_mut().item_spacing = Vec2::splat(5.0);
+                ui.spacing_mut().item_spacing = vec2(3.0, 7.0);
                 ui.add_space(2.0);
                 for row in PALETTE.chunks(10) {
                     ui.horizontal(|ui| {
                         for hex in row {
                             let [_, r, g, b] = hex.to_be_bytes();
-                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(22.0), Sense::click());
+                            let (rect, resp) = ui.allocate_exact_size(Vec2::splat(20.0), Sense::click());
                             let edge = if resp.hovered() { (2.0, ACCENT) } else { (1.0, Color32::GRAY) };
-                            ui.painter().circle(rect.center(), 10.0, Color32::from_rgb(r, g, b), edge);
+                            ui.painter().circle(rect.center(), 9.5, Color32::from_rgb(r, g, b), edge);
                             if resp.clicked() { self.colors[0] = [r, g, b, 255] }
                             if resp.secondary_clicked() { self.colors[1] = [r, g, b, 255] }
                         }
@@ -1169,15 +1476,20 @@ impl App {
             });
         });
         group(ui, tr("Grid and Snap", "Grid และ Snap"), |ui| {
-            if icon(ui, self.grid_on, icons::GRID_FOUR, BIG, tr("Show grid", "แสดง Grid"), "").clicked() {
-                self.grid_on = !self.grid_on;
-            }
-            let tip = tr("Snaps to the grid (if shown), the image's edges and center, and other layers\nHold Alt to turn it off for a moment", "ดูดเข้า Grid (ถ้าเปิด), ขอบและกึ่งกลางภาพ และเลเยอร์อื่น\nกด Alt ค้างไว้เพื่อปิดชั่วคราว");
-            if icon(ui, self.snap, icons::MAGNET, BIG, "Snap", tip).clicked() {
-                self.snap = !self.snap;
-            }
-            ui.add(egui::DragValue::new(&mut self.grid).range(2.0..=512.0).fixed_decimals(0).suffix(" px"))
-                .on_hover_text(tr("Grid spacing (drag, or double-click to type)", "ระยะห่างของช่อง Grid (ลากหรือดับเบิลคลิกเพื่อพิมพ์)"));
+            ui.vertical(|ui| {
+                ui.spacing_mut().item_spacing = Vec2::splat(2.0);
+                ui.horizontal(|ui| {
+                    if icon(ui, self.grid_on, icons::GRID_FOUR, SMALL, tr("Show grid", "แสดง Grid"), "").clicked() {
+                        self.grid_on = !self.grid_on;
+                    }
+                    let tip = tr("Snaps to the grid (if shown), the image's edges and center, and other layers\nHold Alt to turn it off for a moment", "ดูดเข้า Grid (ถ้าเปิด), ขอบและกึ่งกลางภาพ และเลเยอร์อื่น\nกด Alt ค้างไว้เพื่อปิดชั่วคราว");
+                    if icon(ui, self.snap, icons::MAGNET, SMALL, "Snap", tip).clicked() {
+                        self.snap = !self.snap;
+                    }
+                });
+                ui.add_sized([58.0, 24.0], egui::DragValue::new(&mut self.grid).range(2.0..=512.0).fixed_decimals(0).suffix(" px"))
+                    .on_hover_text(tr("Grid spacing (drag, or double-click to type)", "ระยะห่างของช่อง Grid (ลากหรือดับเบิลคลิกเพื่อพิมพ์)"));
+            });
         });
         group(ui, tr("Layers", "เลเยอร์"), |ui| {
             if icon(ui, self.show_layers, icons::STACK, BIG, tr("Show layers panel", "แสดงแผงเลเยอร์"), "").clicked() {
@@ -1249,7 +1561,7 @@ impl App {
             if act(ui, active > 0, icons::ARROW_DOWN, tr("Move down", "เลื่อนลง")) { swap = Some(active - 1) }
             if act(ui, true, icons::COPY, tr("Duplicate", "ทำสำเนา")) { self.duplicate() }
             if act(ui, visible, icons::ARROW_LINE_DOWN, tr("Merge down", "รวมกับเลเยอร์ล่าง")) { self.edit(Doc::merge_down) }
-            if act(ui, n > 1, icons::TRASH, tr("Delete layer", "ลบเลเยอร์")) { self.remove_layer() }
+            if act(ui, n > 1, icons::TRASH, tr("Delete layer  (Backspace)", "ลบเลเยอร์  (Backspace)")) { self.remove_layer() }
         });
         if let Some(to) = swap {
             self.edit(|d| {
@@ -1347,21 +1659,60 @@ impl App {
     fn size_dialog(&mut self, ctx: &egui::Context) {
         let Some(d) = &mut self.dialog else { return };
         let (mut ok, mut close) = (false, false);
-        let modal = egui::Modal::new("size".into()).show(ctx, |ui| {
+        // A picture may have been copied in another app meanwhile.
+        if d.new && ctx.input(|i| i.events.contains(&Event::WindowFocused(true))) {
+            d.clip = clip_size();
+        }
+        let frame = egui::Frame::popup(&ctx.global_style()).inner_margin(20.0);
+        let modal = egui::Modal::new("size".into()).frame(frame).show(ctx, |ui| {
+            ui.spacing_mut().interact_size.y = SMALL;
             ui.heading(if d.new { tr("New image", "ภาพใหม่") } else { tr("Resize image", "ปรับขนาดภาพ") });
-            egui::Grid::new("size").show(ui, |ui| {
-                for (label, v) in [(tr("Width", "กว้าง"), &mut d.w), (tr("Height", "สูง"), &mut d.h)] {
-                    ui.label(label);
-                    ui.add(egui::DragValue::new(v).range(1..=MAX_SIDE).suffix(" px"));
-                    ui.end_row();
+            ui.add_space(8.0);
+            ui.horizontal_top(|ui| {
+                if d.new {
+                    ui.vertical(|ui| {
+                        ui.set_width(250.0);
+                        ui.spacing_mut().interact_size.y = 26.0;
+                        ui.spacing_mut().item_spacing.y = 1.0;
+                        ok |= d.sizes(ui);
+                    });
+                    ui.add_space(16.0);
                 }
+                ui.vertical(|ui| {
+                    ui.set_width(200.0);
+                    if d.new {
+                        d.preview(ui);
+                        ui.add_space(8.0);
+                    }
+                    egui::Grid::new("size").num_columns(2).min_col_width(56.0).show(ui, |ui| {
+                        for (label, v) in [(tr("Width", "กว้าง"), &mut d.w), (tr("Height", "สูง"), &mut d.h)] {
+                            ui.label(label);
+                            ui.add_sized([136.0, SMALL], egui::DragValue::new(v).range(1..=MAX_SIDE).suffix(" px"));
+                            ui.end_row();
+                        }
+                    });
+                    if d.new {
+                        ui.add_space(4.0);
+                        ui.add_enabled_ui(d.w != d.h, |ui| ui.horizontal(|ui| {
+                            for (name, on) in [(tr("Portrait", "แนวตั้ง"), d.h > d.w), (tr("Landscape", "แนวนอน"), d.w > d.h)] {
+                                if ui.add(Button::selectable(on, name).frame_when_inactive(true).min_size(vec2(96.0, SMALL))).clicked() && !on {
+                                    std::mem::swap(&mut d.w, &mut d.h);
+                                }
+                            }
+                        }));
+                    } else {
+                        ui.checkbox(&mut d.scale, tr("Scale the content too", "ย่อ/ขยายเนื้อหาตามไปด้วย"));
+                    }
+                });
             });
-            if !d.new {
-                ui.checkbox(&mut d.scale, tr("Scale the content too", "ย่อ/ขยายเนื้อหาตามไปด้วย"));
-            }
-            ui.horizontal(|ui| {
-                ok = ui.button(tr("OK", "ตกลง")).clicked();
-                close = ui.button(tr("Cancel", "ยกเลิก")).clicked();
+            ui.add_space(16.0);
+            let row = vec2(ui.min_rect().width(), 32.0);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let name = if d.new { tr("Create", "สร้าง") } else { tr("Resize", "ปรับขนาด") };
+                let main = ui.visuals().selection;
+                let name = egui::RichText::new(name).color(main.stroke.color);
+                ok |= ui.add(Button::new(name).fill(main.bg_fill).min_size(vec2(96.0, 32.0))).clicked();
+                close = ui.add(Button::new(tr("Cancel", "ยกเลิก")).min_size(vec2(80.0, 32.0))).clicked();
             });
         });
         ok |= ctx.input(|i| i.key_pressed(Key::Enter));
@@ -1372,7 +1723,14 @@ impl App {
             } else if scale {
                 self.edit(|d| d.scale(w, h));
             } else {
-                self.edit(|d| (d.w, d.h) = (w, h));
+                self.edit(|d| {
+                    // The white background grows along, so that the new part is white too.
+                    let base = &mut d.layers[0];
+                    if base.rect().contains_rect(Rect::from_min_size(Pos2::ZERO, vec2(d.w as f32, d.h as f32))) && base.img.pixels().all(|p| *p == WHITE) {
+                        base.set(RgbaImage::from_pixel(w, h, WHITE), Pos2::ZERO);
+                    }
+                    (d.w, d.h) = (w, h);
+                });
             }
             self.sel = None;
             self.fit_view = true;
@@ -1655,7 +2013,7 @@ impl eframe::App for App {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
         self.take_drops(&ctx);
-        let busy = self.typing.is_some() || self.dialog.is_some();
+        let busy = self.typing.is_some() || self.dialog.is_some() || self.filling.is_some();
         let keys = !busy && !ctx.egui_wants_keyboard_input();
         self.nudge(&ctx, keys);
         if keys {
@@ -1669,12 +2027,14 @@ impl eframe::App for App {
                 self.act(action);
             }
         }
-        let busy = self.typing.is_some() || self.dialog.is_some();
+        let busy = self.typing.is_some() || self.dialog.is_some() || self.filling.is_some();
 
         if self.menu_in_window() {
             egui::Panel::top("menu").show(ui, |ui| self.menu_bar(ui));
         }
         egui::Panel::top("ribbon").show(ui, |ui| {
+            // In a narrow window: a thin grey bar below the group names, not a black one over them.
+            ui.spacing_mut().scroll = egui::style::ScrollStyle { bar_width: 4.0, ..egui::style::ScrollStyle::thin() };
             egui::ScrollArea::horizontal().show(ui, |ui| {
                 ui.add_space(4.0);
                 ui.horizontal(|ui| self.ribbon(ui, busy));
@@ -1695,6 +2055,7 @@ impl eframe::App for App {
         egui::CentralPanel::no_frame().show(ui, |ui| self.canvas(ui));
         self.text_window(&ctx);
         self.size_dialog(&ctx);
+        self.filling_window(&ctx);
         self.help_window(&ctx);
         #[cfg(target_os = "macos")]
         if let Some(mut menu) = self.menu.take() {
@@ -1854,9 +2215,176 @@ mod tests {
         assert_eq!(a.sel, Some(Rect::from_min_max(pos2(10.0, 10.0), pos2(30.0, 30.0))));
         drag(&mut a, Tool::Select, (20.0, 20.0), (120.0, 60.0));
         let img = seen(&a);
-        assert_eq!((img.get_pixel(20, 20).0[3], img.get_pixel(120, 60).0), (0, [0, 0, 0, 255]));
+        assert_eq!((img.get_pixel(20, 20).0, img.get_pixel(120, 60).0), ([255; 4], [0, 0, 0, 255]));
         a.step(true);
         assert_eq!(seen(&a), before);
+    }
+
+    #[test]
+    fn backspace_deletes_the_picture_with_any_tool() {
+        let mut a = app();
+        a.snap = false;
+        let blank = seen(&a);
+        let blue = RgbaImage::from_pixel(40, 20, Rgba([0, 0, 255, 255]));
+        let ctx = egui::Context::default();
+        let press = |a: &mut App, pressed: bool| {
+            let key = Event::Key { key: Key::Backspace, physical_key: None, pressed, repeat: false, modifiers: Modifiers::NONE };
+            let _ = ctx.run_ui(egui::RawInput { events: vec![key], ..Default::default() }, |ui| a.shortcuts(ui.ctx()));
+        };
+        for tool in [Tool::Move, Tool::Select, Tool::Brush] {
+            a.place(blue.clone(), "a".into(), pos2(100.0, 50.0));
+            a.tool = tool;
+            press(&mut a, true);
+            press(&mut a, true);
+            press(&mut a, false);
+            assert_eq!((seen(&a), a.doc.layers.len()), (blank.clone(), 2), "one press, one picture");
+        }
+        a.step(true);
+        assert_eq!(a.doc.layers.len(), 3);
+
+        // Clicking a picture drops an old selection, so all of the picture goes.
+        a.sel = Some(Rect::from_min_max(pos2(90.0, 45.0), pos2(95.0, 50.0)));
+        drag(&mut a, Tool::Move, (100.0, 50.0), (100.0, 50.0));
+        press(&mut a, true);
+        assert_eq!((seen(&a), a.doc.layers.len()), (blank, 2));
+
+        // The last layer cannot go, but its picture can.
+        a.replace_doc(Doc::new(blue), None);
+        a.erase();
+        assert!(seen(&a).pixels().all(|p| p[3] == 0));
+        a.step(true);
+        assert_eq!(seen(&a).get_pixel(5, 5).0, [0, 0, 255, 255]);
+    }
+
+    #[test]
+    fn deleting_shows_white_until_the_background_goes_too() {
+        let path = std::env::temp_dir().join(format!("rspaint-open-{}.png", std::process::id()));
+        let area = Some(Rect::from_min_max(pos2(5.0, 5.0), pos2(15.0, 15.0)));
+        let open = |a: &mut App, color| {
+            RgbaImage::from_pixel(40, 30, Rgba(color)).save(&path).unwrap();
+            a.open(path.clone());
+            a.sel = area;
+            a.erase();
+        };
+        let mut a = app();
+        open(&mut a, [255, 0, 0, 255]);
+        assert_eq!((seen(&a).get_pixel(10, 10).0, seen(&a).get_pixel(30, 10).0), ([255; 4], [255, 0, 0, 255]));
+        a.doc.active = 0;
+        a.remove_layer();
+        assert_eq!((seen(&a).get_pixel(10, 10).0[3], seen(&a).get_pixel(30, 10).0), (0, [255, 0, 0, 255]));
+        // A see-through picture stays that way.
+        open(&mut a, [255, 0, 0, 100]);
+        assert_eq!((a.doc.layers.len(), seen(&a).get_pixel(10, 10).0[3], seen(&a).get_pixel(30, 10).0[3]), (1, 0, 100));
+        std::fs::remove_file(&path).unwrap();
+
+        // The same goes for a new image.
+        let mut a = app();
+        a.filled = true;
+        drag(&mut a, Tool::Rect, (0.0, 0.0), (50.0, 50.0));
+        a.sel = area;
+        a.erase();
+        assert_eq!(seen(&a).get_pixel(10, 10).0, [255; 4]);
+        a.doc.active = 0;
+        a.erase();
+        assert_eq!((seen(&a).get_pixel(10, 10).0[3], seen(&a).get_pixel(100, 80).0), (0, [255; 4]));
+    }
+
+    #[test]
+    fn deleting_blends_in_or_changes_nothing() {
+        let mut a = app();
+        a.snap = false;
+        a.filled = true;
+        let blank = seen(&a);
+        drag(&mut a, Tool::Rect, (90.0, 40.0), (110.0, 60.0));
+        let drawn = seen(&a);
+        a.sel = Some(Rect::from_min_max(pos2(85.0, 35.0), pos2(115.0, 65.0)));
+        a.delete(Erase::Blend);
+        assert_eq!(seen(&a), blank);
+        a.step(true);
+        assert_eq!(seen(&a), drawn);
+
+        let steps = a.undo.len();
+        a.select_all();
+        a.delete(Erase::Blend);
+        assert_eq!((seen(&a), a.undo.len()), (drawn, steps));
+    }
+
+    #[test]
+    fn a_slow_deletion_changes_nothing_until_it_is_done() {
+        let mut a = app();
+        a.snap = false;
+        a.filled = true;
+        let blank = seen(&a);
+        drag(&mut a, Tool::Rect, (90.0, 40.0), (110.0, 60.0));
+        let (drawn, steps) = (seen(&a), a.undo.len());
+        let area = Rect::from_min_max(pos2(85.0, 35.0), pos2(115.0, 65.0));
+        a.sel = Some(area);
+        a.start_fill(Erase::Blend, area);
+        assert!(!a.state_of(Action::Undo).0, "nothing else meanwhile");
+        a.cancel_fill();
+        assert!(!a.finish_fill(QUICK));
+        assert_eq!((seen(&a), a.undo.len()), (drawn, steps));
+        assert!(a.state_of(Action::Undo).0);
+
+        a.start_fill(Erase::Blend, area);
+        assert!(a.finish_fill(QUICK));
+        assert_eq!((seen(&a), a.undo.len()), (blank, steps + 1));
+    }
+
+    #[test]
+    fn a_deletion_follows_the_settings_until_something_else_happens() {
+        let mut a = app();
+        a.snap = false;
+        a.filled = true;
+        let blank = seen(&a);
+        drag(&mut a, Tool::Rect, (90.0, 40.0), (110.0, 60.0));
+        let (drawn, steps) = (seen(&a), a.undo.len());
+        let area = Rect::from_min_max(pos2(85.0, 35.0), pos2(115.0, 65.0));
+        let direct = |erase, feather| {
+            let mut d = app();
+            d.replace_doc(a.doc.clone(), None);
+            (d.sel, d.feather) = (Some(area), feather);
+            d.delete(erase);
+            seen(&d)
+        };
+        let wanted = [(Erase::Soft, 4.0), (Erase::Soft, 12.0), (Erase::Blend, 12.0), (Erase::Clear, 12.0), (Erase::Blend, 12.0)].map(|(e, f)| (e, f, direct(e, f)));
+        a.sel = Some(area);
+        a.redo_erase();
+        assert_eq!(seen(&a), drawn, "nothing was deleted yet");
+        a.erase();
+        for (erase, feather, wanted) in wanted {
+            (a.erase, a.feather) = (erase, feather);
+            a.redo_erase();
+            assert_eq!(seen(&a), wanted);
+            assert_eq!(a.undo.len(), steps + 1, "still one step");
+        }
+        assert_eq!(seen(&a), blank);
+        a.step(true);
+        assert_eq!(seen(&a), drawn);
+        a.sel = Some(area);
+        a.redo_erase();
+        assert_eq!(seen(&a), drawn, "undone, so it stays undone");
+
+        // A way that finds nothing to do puts the picture back, and the next one works again.
+        a.select_all();
+        (a.erase, a.feather) = (Erase::Clear, 12.0);
+        a.erase();
+        a.erase = Erase::Blend;
+        a.redo_erase();
+        assert_eq!((seen(&a), a.undo.len()), (drawn.clone(), steps));
+        a.erase = Erase::Clear;
+        a.redo_erase();
+        assert_eq!(a.undo.len(), steps + 1);
+        assert_eq!(seen(&a), blank);
+
+        // Painting afterwards ends it.
+        a.sel = Some(area);
+        a.erase();
+        drag(&mut a, Tool::Brush, (20.0, 20.0), (60.0, 20.0));
+        let painted = seen(&a);
+        (a.sel, a.erase) = (Some(area), Erase::Soft);
+        a.redo_erase();
+        assert_eq!(seen(&a), painted);
     }
 
     #[test]
@@ -1899,8 +2427,8 @@ mod tests {
             a.doc.layers.len()
         };
         let file = egui::DroppedFile { path: Some(path.clone()), ..Default::default() };
-        assert_eq!(frame(0.0, vec![file], vec![]), 1, "waits to learn where the pointer is");
-        assert_eq!(frame(0.1, vec![], vec![Event::PointerMoved(pos2(300.0, 150.0))]), 2);
+        assert_eq!(frame(0.0, vec![file], vec![]), 2, "waits to learn where the pointer is");
+        assert_eq!(frame(0.1, vec![], vec![Event::PointerMoved(pos2(300.0, 150.0))]), 3);
         std::fs::remove_file(&path).unwrap();
         assert_eq!(a.doc.layer().ink(), Some(Rect::from_center_size(pos2(100.0, 50.0), vec2(20.0, 10.0))));
         assert!(a.tool == Tool::Move && a.undo.len() == 1);
@@ -1944,6 +2472,7 @@ mod tests {
         assert!(keys.iter().enumerate().all(|(i, k)| !keys[..i].contains(k)));
         let mut a = app();
         assert_eq!(a.state_of(Action::Undo), (false, false));
+        a.doc.active = 0;
         assert!(!a.state_of(Action::FlipX).0, "the background is locked");
         a.act(Action::NewLayer);
         a.act(Action::Grid);
