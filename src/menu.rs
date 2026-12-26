@@ -33,6 +33,8 @@ pub enum Action {
     English,
     Thai,
     Help,
+    CheckUpdate,
+    AutoUpdate,
     Quit,
 }
 use Action::*;
@@ -104,7 +106,15 @@ pub const MENUS: [(Text, &[Item]); 6] = [
             Some((TurnLeft, ("Rotate Left 90°", "หมุนซ้าย 90°"), None)),
         ],
     ),
-    (("Help", "วิธีใช้"), &[Some((Help, ("Tools and Shortcuts", "เครื่องมือและปุ่มลัด"), None))]),
+    (
+        ("Help", "วิธีใช้"),
+        &[
+            Some((Help, ("Tools and Shortcuts", "เครื่องมือและปุ่มลัด"), None)),
+            None,
+            Some((CheckUpdate, ("Check for Updates…", "ตรวจหาอัปเดต…"), None)),
+            Some((AutoUpdate, ("Update Automatically", "อัปเดตอัตโนมัติ"), None)),
+        ],
+    ),
 ];
 
 pub fn items() -> impl Iterator<Item = (Action, Text, Option<KeyboardShortcut>)> {
