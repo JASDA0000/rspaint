@@ -74,6 +74,11 @@ jobs:
           if ($app.HasExited) { throw "RSPaint closed by itself, exit code $($app.ExitCode)" }
           Stop-Process $app
           $app.WaitForExit()
+          # The way the app updates itself: installs over the old version and starts again.
+          # Not -Wait: that would wait for the started app too.
+          (Start-Process .\RSPaint-windows-x64-setup.exe '/SILENT /SUPPRESSMSGBOXES /NORESTART /NOCLOSEAPPLICATIONS /RELAUNCH=1' -PassThru).WaitForExit()
+          Start-Sleep 5
+          Get-Process rspaint | Stop-Process -PassThru | Wait-Process
           Start-Process "$dir\unins000.exe" '/VERYSILENT /SUPPRESSMSGBOXES /NORESTART' -Wait
           if (Test-Path "$dir\rspaint.exe") { throw "The uninstaller left RSPaint behind" }
 

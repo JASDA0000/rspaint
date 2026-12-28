@@ -15,6 +15,7 @@ use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 /// Largest canvas or layer side: the biggest texture every GPU backend accepts.
 pub const MAX_SIDE: u32 = 8192;
+pub const WHITE: Rgba<u8> = Rgba([255; 4]);
 
 fn next_id() -> u64 {
     static NEXT: AtomicU64 = AtomicU64::new(1);
@@ -461,6 +462,17 @@ impl Doc {
         (self.w, self.h) = (area.width() as u32, area.height() as u32);
         for l in &mut self.layers {
             l.pos -= area.min.to_vec2();
+        }
+    }
+
+    /// Moves the edges of the canvas to `area`. A plain white background goes along, so that
+    /// the new part is white too.
+    pub fn reframe(&mut self, area: Rect) {
+        let base = &self.layers[0];
+        let white = base.rect().contains_rect(self.canvas()) && base.img.pixels().all(|p| *p == WHITE);
+        self.crop(area);
+        if white {
+            self.layers[0].set(RgbaImage::from_pixel(self.w, self.h, WHITE), Pos2::ZERO);
         }
     }
 

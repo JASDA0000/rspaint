@@ -33,3 +33,11 @@ Name: "{autodesktop}\RSPaint"; Filename: "{app}\rspaint.exe"; IconFilename: "{ap
 
 [Run]
 Filename: "{app}\rspaint.exe"; Description: "{cm:LaunchProgram,RSPaint}"; Flags: nowait postinstall skipifsilent
+; When the app updates itself and was asked to come back.
+Filename: "{app}\rspaint.exe"; Flags: nowait; Check: Relaunch
+
+[Code]
+function Relaunch: Boolean;
+begin
+  Result := ExpandConstant('{param:RELAUNCH|0}') = '1';
+end;

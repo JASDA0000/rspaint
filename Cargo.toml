@@ -8,17 +8,24 @@ license = "MIT"
 [dependencies]
 arboard = "3.7.0"
 cosmic-text = "0.19.0"
-eframe = { version = "0.35.0", features = ["persistence"] }
+# The defaults without egui-wgpu's `macos-window-resize-jitter-fix`: with it the whole app
+# freezes for a second when the mouse moves while macOS resizes the window.
+eframe = { version = "0.35.0", default-features = false, features = ["accesskit", "default_fonts", "persistence", "wayland", "wgpu_no_default_features", "x11"] }
 egui-phosphor = "0.13"
 image = { version = "0.25.10", default-features = false, features = ["png", "jpeg", "bmp", "gif", "webp"] }
 rfd = "0.18.0"
 roxmltree = "0.21.3"
 sys-locale = "0.3"
+wgpu = "29.0" # only to turn on its default graphics backends for eframe
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22.3", default-features = false }
 winit = { version = "0.30.13", default-features = false } # same version eframe uses
+
+# With its defaults, for the window frame on Wayland; eframe leaves them out without its own.
+[target.'cfg(target_os = "linux")'.dependencies]
+winit = "0.30.13"
 
 # Pixel loops are unusably slow unoptimised, so `cargo run` optimises too.
 [profile.dev]

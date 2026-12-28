@@ -5,8 +5,9 @@ mod heal;
 mod lang;
 mod menu;
 mod text;
+mod update;
 
-use doc::{Doc, Ink, Layer, MAX_SIDE, Stroke, fit, flatten, flood, load_image, save_image, size_of};
+use doc::{Doc, Ink, Layer, MAX_SIDE, Stroke, WHITE, fit, flatten, flood, load_image, save_image, size_of};
 use eframe::egui::{
     self, Button, Color32, ColorImage, CursorIcon, Event, Key, Modifiers, PointerButton,
     Pos2, Rect, Sense, Shape, StrokeKind, TextureHandle, TextureId, TextureOptions, Ui, Vec2, pos2, vec2,
@@ -21,6 +22,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::time::Duration;
 use text::TextEngine;
+use update::{News, State, Updates};
 
 /// How near, in screen points, an object must come before it snaps.
 const REACH: f32 = 8.0;
@@ -70,7 +72,7 @@ const ERASES: [(Erase, menu::Text, menu::Text); 6] = [
 ];
 
 const TOOLS: [(Tool, Key, &str, menu::Text, menu::Text); 10] = [
-    (Tool::Select, Key::M, icons::SELECTION, ("Select", "เลือกพื้นที่"), ("Drag a box, then drag inside it to lift that part onto a new layer\nBackspace deletes it the way picked beside this button\nPick another way afterwards and the result follows", "ลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่\nBackspace ลบส่วนนั้นตามโหมดที่เลือกไว้ข้างปุ่มนี้\nลบแล้วเปลี่ยนโหมดหรือค่า px ได้ ผลจะเปลี่ยนตามทันที")),
+    (Tool::Select, Key::M, icons::SELECTION, ("Select", "เลือกพื้นที่"), ("Click a picture to select its layer. Click again for the one below it\nDrag a box, then drag inside it to lift that part onto a new layer\nBackspace deletes it the way picked beside this button\nPick another way afterwards and the result follows", "คลิกรูปบนภาพเพื่อเลือกเลเยอร์ของรูปนั้น คลิกซ้ำเพื่อเลือกตัวที่อยู่ข้างใต้\nลากกรอบ แล้วลากข้างในเพื่อแยกออกเป็นเลเยอร์ใหม่\nBackspace ลบส่วนนั้นตามโหมดที่เลือกไว้ข้างปุ่มนี้\nลบแล้วเปลี่ยนโหมดหรือค่า px ได้ ผลจะเปลี่ยนตามทันที")),
     (
         Tool::Move,
         Key::V,
@@ -96,7 +98,10 @@ enum Drag {
     Paint { stroke: Stroke, from: Pos2, area: Rect, ink: Ink },
     Move { grab: Pos2, from: Pos2, ink: Rect, lifted: bool },
     Resize { anchor: Pos2, corner: Pos2, ink: Rect, to: Rect },
-    Select(Pos2),
+    /// `click`: where it began, if letting go there picks the layer instead.
+    Select { from: Pos2, click: Option<Pos2> },
+    /// Moving the edges of the canvas; `way` says which, as in `App::canvas_knobs`.
+    Canvas { way: Vec2, to: Rect },
 }
 
 struct Typing {
@@ -272,6 +277,7 @@ struct App {
     #[cfg(target_os = "macos")]
     menu: Option<menu::native::MenuBar>,
     dialog: Option<SizeDialog>,
+    updates: Updates,
     hint: String,
 
     view: Rect,
@@ -290,8 +296,6 @@ struct App {
     ink: Option<(u64, Pos2, Option<Rect>)>,
     checker: Option<TextureHandle>,
 }
-
-const WHITE: Rgba<u8> = Rgba([255; 4]);
 
 /// `layer` on a white background of its size. What is erased from it shows white, and
 /// erasing or removing the background makes the picture transparent.
@@ -396,6 +400,7 @@ impl App {
             #[cfg(target_os = "macos")]
             menu: None,
             dialog: None,
+            updates: Updates::new(egui::Context::default()),
             hint: welcome(),
             view: Rect::ZERO,
             origin: Pos2::ZERO,
@@ -653,10 +658,28 @@ impl App {
             return;
         };
         if let Some(img) = RgbaImage::from_raw(data.width as u32, data.height as u32, data.bytes.into_owned()) {
-            let canvas = self.doc.canvas();
-            let at = Some(self.to_doc(self.view.center())).filter(|p| canvas.contains(*p));
-            self.place(img, tr("Pasted", "รูปที่วาง").into(), at.unwrap_or(canvas.center()));
+            self.paste_picture(img);
         }
+    }
+
+    /// Like in Paint, a picture larger than the canvas makes the canvas grow to hold it.
+    fn paste_picture(&mut self, img: RgbaImage) {
+        self.finish_text();
+        let name = tr("Pasted", "รูปที่วาง").into();
+        let (before, canvas) = (self.doc.clone(), self.doc.canvas());
+        let grown = canvas.size().max(size_of(&img)).min(Vec2::splat(MAX_SIDE as f32));
+        if grown == canvas.size() {
+            let at = Some(self.to_doc(self.view.center())).filter(|p| canvas.contains(*p));
+            return self.place(img, name, at.unwrap_or(canvas.center()));
+        }
+        self.doc.reframe(Rect::from_min_size(Pos2::ZERO, grown));
+        let corner = (size_of(&img).min(grown) / 2.0).to_pos2();
+        self.place(img, name, corner);
+        // One step takes back both the picture and the growing.
+        if let Some(step) = self.undo.last_mut() {
+            *step = before;
+        }
+        self.fit_view = true;
     }
 
     /// Deletes the selected part, or with nothing selected removes the layer being moved.
@@ -868,6 +891,25 @@ impl App {
         Self::handles(self.active_ink()?).into_iter().find(|(c, _)| (*c - p).abs().max_elem() <= reach)
     }
 
+    /// The knobs around the canvas, corners first, each with the edges it moves: -1 is left or
+    /// top, 1 right or bottom, 0 neither. They sit outside, clear of the picture's own handles.
+    fn canvas_knobs(&self) -> [(Pos2, Vec2); 8] {
+        let r = match &self.drag {
+            Some((Drag::Canvas { to, .. }, _)) => *to,
+            _ => self.doc.canvas(),
+        };
+        let ways = [(-1.0, -1.0), (1.0, -1.0), (-1.0, 1.0), (1.0, 1.0), (0.0, -1.0), (0.0, 1.0), (-1.0, 0.0), (1.0, 0.0)];
+        ways.map(|(x, y)| {
+            let way = vec2(x, y);
+            (r.center() + way * (r.size() / 2.0 + Vec2::splat(9.0 / self.zoom)), way)
+        })
+    }
+
+    fn canvas_knob_at(&self, p: Pos2) -> Option<Vec2> {
+        let knobs = self.canvas_knobs().into_iter();
+        knobs.map(|(c, way)| ((c - p).abs().max_elem() * self.zoom, way)).find(|k| k.0 <= 7.0).map(|k| k.1)
+    }
+
     fn active_ink(&mut self) -> Option<Rect> {
         let l = &self.doc.layers[self.doc.active];
         if self.ink.is_none_or(|(rev, pos, _)| (rev, pos) != (l.rev, l.pos)) {
@@ -887,9 +929,31 @@ impl App {
         })
     }
 
+    /// Makes the layer seen at `p` the active one, locked or not. Again at the same spot goes
+    /// on to the one below it. The locked background only comes from the panel, so that a
+    /// click beside the pictures does not end up painting on it or deleting it.
+    fn pick_layer(&mut self, p: Pos2) {
+        if !self.doc.canvas().contains(p) {
+            return;
+        }
+        let layers = self.doc.layers.iter().enumerate().rev();
+        let seen: Vec<_> = layers.filter(|(i, l)| l.visible && !(*i == 0 && l.locked) && l.alpha_at(p) > 8).map(|(i, _)| i).collect();
+        let next = seen.iter().position(|i| *i == self.doc.active).map_or(0, |at| (at + 1) % seen.len());
+        if let Some(i) = seen.get(next) {
+            self.doc.active = *i;
+            self.sel = None;
+            self.hint = format!("{}: {}", tr("Selected layer", "เลือกเลเยอร์"), self.doc.layer().name);
+        }
+    }
+
     fn press(&mut self, p: Pos2, secondary: bool, free: bool) {
         self.hint.clear();
         let canvas = self.doc.canvas();
+        if let Some(way) = self.canvas_knob_at(p) {
+            self.lines = self.doc.snap_lines();
+            self.drag = Some((Drag::Canvas { way, to: canvas }, self.doc.clone()));
+            return;
+        }
         let paints = !matches!(self.tool, Tool::Move | Tool::Pick | Tool::Text);
         if paints && !self.doc.layer().visible {
             self.hint = tr("This layer is hidden. Show it to draw on it.", "เลเยอร์นี้ถูกซ่อนอยู่ กดแสดงก่อนจึงจะวาดได้").into();
@@ -944,12 +1008,14 @@ impl App {
                     let Some(ink) = self.active_ink() else { return };
                     Drag::Move { grab: p, from: self.doc.layer().pos, ink, lifted: false }
                 } else {
+                    self.pick_layer(p);
                     self.hint = tr("Nothing to move here (unlock locked layers first)", "ไม่มีรูปที่ย้ายได้ตรงนี้ (เลเยอร์ที่ล็อกต้องปลดล็อกก่อน)").into();
                     return;
                 }
             }
             Tool::Select => {
-                if let Some(sel) = self.sel.take().filter(|s| s.contains(p))
+                let old = self.sel.take();
+                if let Some(sel) = old.filter(|s| s.contains(p))
                     && self.doc.lift(sel)
                     && let Some(ink) = self.active_ink()
                 {
@@ -957,7 +1023,8 @@ impl App {
                     self.lines = self.doc.snap_lines();
                     Drag::Move { grab: p, from: self.doc.layer().pos, ink, lifted: true }
                 } else {
-                    Drag::Select(self.snap_point(p, free))
+                    // With something selected, a click only lets go of that.
+                    Drag::Select { from: self.snap_point(p, free), click: old.is_none().then_some(p) }
                 }
             }
             tool => {
@@ -1041,9 +1108,18 @@ impl App {
                 self.guides[0] = self.guides[0].filter(|g| (g - edge.x).abs() < 1.0);
                 self.guides[1] = self.guides[1].filter(|g| (g - edge.y).abs() < 1.0);
             }
-            Drag::Select(from) => {
+            Drag::Select { from, .. } => {
                 let end = self.snap_point(p, free);
                 self.sel = Some(Rect::from_two_pos(*from, end).intersect(self.doc.canvas()));
+            }
+            Drag::Canvas { way, to } => {
+                let (at, max) = (self.snap_point(p, free), MAX_SIDE as f32);
+                if way.x < 0.0 { to.min.x = at.x.clamp(to.max.x - max, to.max.x - 1.0) }
+                if way.x > 0.0 { to.max.x = at.x.clamp(to.min.x + 1.0, to.min.x + max) }
+                if way.y < 0.0 { to.min.y = at.y.clamp(to.max.y - max, to.max.y - 1.0) }
+                if way.y > 0.0 { to.max.y = at.y.clamp(to.min.y + 1.0, to.min.y + max) }
+                // An edge that stays put has no guide.
+                self.guides = [self.guides[0].filter(|_| way.x != 0.0), self.guides[1].filter(|_| way.y != 0.0)];
             }
         }
         self.drag = Some((drag, before));
@@ -1074,9 +1150,22 @@ impl App {
                 }
                 to != ink
             }
-            Drag::Select(_) => {
+            Drag::Select { click, .. } => {
                 self.sel = self.sel.filter(|s| s.is_positive());
+                if let Some(p) = click.filter(|_| self.sel.is_none()) {
+                    self.pick_layer(p);
+                }
                 false
+            }
+            Drag::Canvas { to, .. } => {
+                let changed = to != self.doc.canvas();
+                if changed {
+                    self.doc.reframe(to);
+                    self.sel = None;
+                    // The canvas starts elsewhere now; keep the picture where it is on the screen.
+                    self.origin += to.min.to_vec2() * self.zoom;
+                }
+                changed
             }
         };
         if changed {
@@ -1209,6 +1298,77 @@ impl App {
         self.zoom = zoom;
     }
 
+    // ---- Updates ----
+
+    fn take_news(&mut self) {
+        let Some(news) = self.updates.news() else { return };
+        let say = |title: &str| self.alert.clone().set_title(title);
+        match news {
+            News::Newest => {
+                let text = tr("This is the newest version", "ใช้เวอร์ชันล่าสุดอยู่แล้ว");
+                say(text).set_description(concat!("RSPaint ", env!("CARGO_PKG_VERSION"))).show();
+            }
+            News::Found(v) if matches!(self.updates.state, State::Found(_)) => {
+                let (yes, later) = (tr("Update", "อัปเดต"), tr("Later", "ไว้ทีหลัง"));
+                let answer = say(&format!("RSPaint {v}"))
+                    .set_description(tr("There is a new version. Get it now?", "มีเวอร์ชันใหม่ ดาวน์โหลดเลยไหม?"))
+                    .set_buttons(rfd::MessageButtons::OkCancelCustom(yes.into(), later.into()))
+                    .show();
+                if answer == rfd::MessageDialogResult::Ok || answer == rfd::MessageDialogResult::Custom(yes.into()) {
+                    self.get_update();
+                }
+            }
+            // The status bar shows that it is being fetched.
+            News::Found(_) => {}
+            News::Ready(v) => {
+                self.hint = format!("RSPaint {v}: {}", tr("goes in when you close the app", "จะติดตั้งให้ตอนปิดแอป"));
+            }
+            News::Failed(e) => self.hint = format!("{}: {e}", tr("Could not update", "อัปเดตไม่สำเร็จ")),
+        }
+    }
+
+    fn get_update(&mut self) {
+        let State::Found(v) = self.updates.state else { return };
+        if update::can_install() {
+            self.updates.fetch(v);
+        } else {
+            self.updates.open_page();
+        }
+    }
+
+    /// In the bottom right corner while there is a new version.
+    fn update_button(&mut self, ui: &mut Ui) {
+        let (glyph, text, tip) = match &self.updates.state {
+            State::Found(v) => (icons::DOWNLOAD_SIMPLE, format!("{} {v}", tr("Update to", "อัปเดตเป็น")), ""),
+            State::Fetching(v, _) => {
+                ui.label(format!("{} {v}…", tr("Downloading", "กำลังดาวน์โหลด")));
+                ui.spinner();
+                ui.separator();
+                return;
+            }
+            State::Ready(v, _) => {
+                let later = tr("Or keep working: it goes in when you close the app", "หรือทำงานต่อได้เลย จะติดตั้งให้ตอนปิดแอป");
+                (icons::ARROW_CLOCKWISE, format!("{} {v}", tr("Restart to get", "เปิดใหม่เพื่อใช้")), later)
+            }
+            State::Idle | State::Checking { .. } => return,
+        };
+        let main = ui.visuals().selection;
+        let text = egui::RichText::new(format!("{glyph}  {text}")).color(main.stroke.color);
+        let mut r = ui.add_enabled(self.filling.is_none(), Button::new(text).fill(main.bg_fill));
+        if !tip.is_empty() {
+            r = r.on_hover_text(tip);
+        }
+        if r.clicked() {
+            if matches!(self.updates.state, State::Found(_)) {
+                self.get_update();
+            } else {
+                self.updates.restart = true;
+                ui.ctx().send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+        }
+        ui.separator();
+    }
+
     // ---- Screen ----
 
     /// Whether a menu item can be used now, and whether it is ticked.
@@ -1220,6 +1380,7 @@ impl App {
             Undo => idle && !self.undo.is_empty(),
             Redo => idle && !self.redo.is_empty(),
             Deselect | Crop => idle && self.sel.is_some(),
+            CheckUpdate => idle && matches!(self.updates.state, State::Idle | State::Found(_)),
             FlipX | FlipY | TurnRight | TurnLeft => idle && !self.doc.layers[self.doc.active].locked,
             _ => idle,
         };
@@ -1229,6 +1390,7 @@ impl App {
             Layers => self.show_layers,
             English => !lang::thai(),
             Thai => lang::thai(),
+            AutoUpdate => self.updates.auto,
             _ => false,
         };
         (on, ticked)
@@ -1273,6 +1435,13 @@ impl App {
                 self.hint = welcome();
             }
             Action::Help => self.show_help = true,
+            Action::CheckUpdate => self.updates.check(true),
+            Action::AutoUpdate => {
+                self.updates.auto = !self.updates.auto;
+                if self.updates.auto && matches!(self.updates.state, State::Found(_)) && update::can_install() {
+                    self.get_update();
+                }
+            }
             // Needs the window, so `ui` deals with it.
             Action::Quit => {}
         }
@@ -1318,6 +1487,9 @@ impl App {
             });
             ui.separator();
             ui.label(tr("Space + drag or two fingers = pan     Pinch = zoom     Hold Alt = no snapping     X = swap colors     [ ] = brush size", "Space + ลาก หรือสองนิ้ว = เลื่อนภาพ     จีบนิ้ว = ซูม     Alt ค้าง = ปิด Snap ชั่วคราว     X = สลับสี     [ ] = ขนาดแปรง"));
+            let keys = if cfg!(target_os = "macos") { "Cmd" } else { "Ctrl" };
+            ui.label(format!("{keys} + {}", tr("click = select the layer under the mouse, with any tool", "คลิก = เลือกเลเยอร์ใต้เมาส์ ใช้ได้กับทุกเครื่องมือ")));
+            ui.label(tr("Drag a white square around the image to make its background larger or smaller", "ลากจุดสี่เหลี่ยมสีขาวรอบภาพ เพื่อขยายหรือลดพื้นหลัง"));
         });
     }
 
@@ -1633,7 +1805,7 @@ impl App {
                 ui.separator();
             }
             let shown = match (&self.drag, self.sel) {
-                (Some((Drag::Resize { to, .. }, _)), _) => Some(*to),
+                (Some((Drag::Resize { to, .. } | Drag::Canvas { to, .. }, _)), _) => Some(*to),
                 (_, Some(sel)) => Some(sel),
                 _ if self.tool == Tool::Move => self.active_ink(),
                 _ => None,
@@ -1645,6 +1817,7 @@ impl App {
             }
             ui.label(format!("{}  {} × {} px", icons::FRAME_CORNERS, self.doc.w, self.doc.h)).on_hover_text(tr("Image size", "ขนาดภาพ"));
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                self.update_button(ui);
                 if icon(ui, false, icons::CORNERS_OUT, 22.0, tr("Fit to window", "พอดีหน้าต่าง"), "").clicked() { self.fit_view = true }
                 let mut percent = self.zoom * 100.0;
                 let slider = egui::Slider::new(&mut percent, 2.0..=6400.0).logarithmic(true).fixed_decimals(0).suffix("%");
@@ -1723,14 +1896,7 @@ impl App {
             } else if scale {
                 self.edit(|d| d.scale(w, h));
             } else {
-                self.edit(|d| {
-                    // The white background grows along, so that the new part is white too.
-                    let base = &mut d.layers[0];
-                    if base.rect().contains_rect(Rect::from_min_size(Pos2::ZERO, vec2(d.w as f32, d.h as f32))) && base.img.pixels().all(|p| *p == WHITE) {
-                        base.set(RgbaImage::from_pixel(w, h, WHITE), Pos2::ZERO);
-                    }
-                    (d.w, d.h) = (w, h);
-                });
+                self.edit(|d| d.reframe(Rect::from_min_size(Pos2::ZERO, vec2(w as f32, h as f32))));
             }
             self.sel = None;
             self.fit_view = true;
@@ -1837,6 +2003,8 @@ impl App {
             if !space && self.drag.is_none() && (resp.drag_started_by(left) || resp.drag_started_by(right)) {
                 if self.typing.is_some() {
                     self.finish_text();
+                } else if mods.command {
+                    self.pick_layer(self.to_doc(p));
                 } else {
                     self.press(self.to_doc(p), resp.drag_started_by(right), mods.alt);
                 }
@@ -1862,9 +2030,23 @@ impl App {
         self.draw(ui);
 
         if let Some(p) = resp.hover_pos() {
-            let brush = matches!(self.tool, Tool::Brush | Tool::Eraser);
+            let knob = match &self.drag {
+                Some((Drag::Canvas { way, .. }, _)) => Some(*way),
+                Some(_) => None,
+                None => self.canvas_knob_at(self.to_doc(p)),
+            };
+            let brush = matches!(self.tool, Tool::Brush | Tool::Eraser) && knob.is_none();
             let icon = if space {
                 CursorIcon::Grab
+            } else if mods.command && self.drag.is_none() {
+                CursorIcon::PointingHand
+            } else if let Some(way) = knob {
+                match way.x * way.y {
+                    0.0 if way.x == 0.0 => CursorIcon::ResizeVertical,
+                    0.0 => CursorIcon::ResizeHorizontal,
+                    d if d > 0.0 => CursorIcon::ResizeNwSe,
+                    _ => CursorIcon::ResizeNeSw,
+                }
             } else if self.tool == Tool::Move {
                 let at = self.to_doc(p);
                 match self.handle_at(at) {
@@ -1932,6 +2114,16 @@ impl App {
             }
         }
         painter.rect_stroke(paper, 0.0, (1.0, Color32::from_gray(110)), StrokeKind::Outside);
+        if let Some((Drag::Canvas { to, .. }, _)) = &self.drag {
+            let r = self.to_screen(*to);
+            painter.rect_stroke(r, 0.0, (1.0, Color32::WHITE), StrokeKind::Middle);
+            let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom(), r.left_top()];
+            painter.extend(Shape::dashed_line(&corners, (1.0, Color32::BLACK), 5.0, 5.0));
+        }
+        for (c, _) in self.canvas_knobs() {
+            let knob = Rect::from_center_size(self.origin + c.to_vec2() * self.zoom, Vec2::splat(7.0));
+            painter.rect(knob, 0.0, Color32::WHITE, (1.0, Color32::from_gray(70)), StrokeKind::Inside);
+        }
         if self.mirror && matches!(self.tool, Tool::Brush | Tool::Eraser) {
             let x = paper.center().x;
             painter.extend(Shape::dashed_line(&[pos2(x, paper.min.y), pos2(x, paper.max.y)], (1.0, GUIDE), 6.0, 4.0));
@@ -1939,12 +2131,15 @@ impl App {
 
         let frame = match &self.drag {
             Some((Drag::Resize { to, .. }, _)) => Some(*to),
-            _ if self.tool == Tool::Move && self.doc.layer().visible => self.active_ink(),
+            // Also while selecting, where a click picks the layer and Backspace deletes it.
+            _ if self.sel.is_none() && self.tool == Tool::Select && self.drag.is_none() || self.tool == Tool::Move => {
+                self.active_ink().filter(|_| self.doc.layer().visible)
+            }
             _ => None,
         };
         if let Some(r) = frame.map(|r| self.to_screen(r)) {
             painter.rect_stroke(r, 0.0, (1.0, ACCENT), StrokeKind::Outside);
-            if !self.doc.layer().locked {
+            if self.tool == Tool::Move && !self.doc.layer().locked {
                 for (c, _) in Self::handles(r) {
                     let knob = Rect::from_center_size(c, Vec2::splat(9.0));
                     painter.rect_filled(knob, 1.0, Color32::WHITE);
@@ -1986,9 +2181,14 @@ impl eframe::App for App {
         if self.lang_picked {
             storage.set_string("lang", if lang::thai() { "th" } else { "en" }.into());
         }
+        storage.set_string("auto_update", self.updates.auto.to_string());
     }
 
-    /// Only the language is remembered between runs.
+    fn on_exit(&mut self) {
+        self.updates.finish();
+    }
+
+    /// Only the choices made in the menus are remembered between runs.
     fn persist_egui_memory(&self) -> bool {
         false
     }
@@ -2011,7 +2211,9 @@ impl eframe::App for App {
         let ctx = ui.ctx().clone();
         if ctx.input(|i| i.viewport().close_requested()) && !self.may_discard() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+            self.updates.restart = false;
         }
+        self.take_news();
         self.take_drops(&ctx);
         let busy = self.typing.is_some() || self.dialog.is_some() || self.filling.is_some();
         let keys = !busy && !ctx.egui_wants_keyboard_input();
@@ -2107,6 +2309,9 @@ fn main() -> eframe::Result {
             lang::set_thai(lang::starts_thai(picked.as_deref(), sys_locale::get_locale().as_deref()));
             let mut app = App::new();
             app.alert = app.alert.set_parent(cc);
+            app.updates = Updates::new(cc.egui_ctx.clone());
+            app.updates.auto = cc.storage.and_then(|s| s.get_string("auto_update")).as_deref() != Some("false");
+            app.updates.check(false);
             cc.egui_ctx.set_fonts(app.text.ui_fonts());
             // Cmd +/- should not blow up the menus.
             cc.egui_ctx.options_mut(|o| o.zoom_with_keyboard = false);
@@ -2385,6 +2590,95 @@ mod tests {
         (a.sel, a.erase) = (Some(area), Erase::Soft);
         a.redo_erase();
         assert_eq!(seen(&a), painted);
+    }
+
+    #[test]
+    fn dragging_a_knob_moves_that_side_of_the_canvas() {
+        let mut a = app();
+        (a.snap, a.origin) = (false, pos2(50.0, 50.0));
+        drag(&mut a, Tool::Brush, (20.0, 50.0), (100.0, 50.0));
+        let steps = a.undo.len();
+        // Right edge, with a painting tool: only the width changes, and the new part is white.
+        drag(&mut a, Tool::Brush, (209.0, 50.0), (260.0, 90.0));
+        assert_eq!((a.doc.w, a.doc.h, a.undo.len()), (260, 100, steps + 1));
+        assert_eq!((seen(&a).get_pixel(250, 50).0, seen(&a).get_pixel(60, 50).0), ([255; 4], [0, 0, 0, 255]));
+        assert_eq!(a.origin, pos2(50.0, 50.0));
+        // Top left corner: the picture stays where it is on the screen.
+        drag(&mut a, Tool::Brush, (-9.0, -9.0), (-30.0, -20.0));
+        assert_eq!((a.doc.w, a.doc.h, a.origin), (290, 120, pos2(20.0, 30.0)));
+        assert_eq!((seen(&a).get_pixel(0, 0).0, seen(&a).get_pixel(90, 70).0), ([255; 4], [0, 0, 0, 255]));
+        // Never past the other side nor larger than a texture can be.
+        drag(&mut a, Tool::Brush, (299.0, 129.0), (-500.0, 99_999.0));
+        assert_eq!((a.doc.w, a.doc.h), (1, MAX_SIDE));
+        for _ in 0..3 { a.step(true) }
+        assert_eq!((a.doc.w, a.doc.h, a.undo.len()), (200, 100, steps));
+
+        // Just clicking one changes nothing, and Escape puts the edge back.
+        drag(&mut a, Tool::Brush, (209.0, 50.0), (200.0, 50.0));
+        assert_eq!(a.undo.len(), steps);
+        a.press(pos2(209.0, 50.0), false, false);
+        a.drag_to(&[pos2(300.0, 50.0)], false, false);
+        a.cancel();
+        a.release();
+        assert_eq!((a.doc.w, a.undo.len()), (200, steps));
+    }
+
+    #[test]
+    fn pasting_a_larger_picture_grows_the_canvas_in_one_step() {
+        let red = |w, h| RgbaImage::from_pixel(w, h, Rgba([255, 0, 0, 255]));
+        let mut a = app();
+        a.paste_picture(red(300, 60));
+        assert_eq!((a.doc.w, a.doc.h, a.doc.layer().pos, a.undo.len()), (300, 100, Pos2::ZERO, 1));
+        assert_eq!((seen(&a).get_pixel(299, 59).0, seen(&a).get_pixel(299, 99).0), ([255, 0, 0, 255], [255; 4]));
+        a.step(true);
+        assert_eq!((a.doc.w, a.doc.h, a.doc.layers.len()), (200, 100, 2));
+        // One that fits leaves the canvas alone, and there is a largest size.
+        a.paste_picture(red(200, 100));
+        assert_eq!((a.doc.w, a.doc.h), (200, 100));
+        a.paste_picture(red(MAX_SIDE + 100, 10));
+        assert_eq!((a.doc.w, a.doc.h, size_of(&a.doc.layer().img).x), (MAX_SIDE, 100, MAX_SIDE as f32));
+    }
+
+    #[test]
+    fn clicking_a_picture_selects_its_layer() {
+        let mut a = app();
+        a.snap = false;
+        let blue = RgbaImage::from_pixel(40, 20, Rgba([0, 0, 255, 255]));
+        a.place(blue.clone(), "low".into(), pos2(50.0, 50.0));
+        a.place(blue, "high".into(), pos2(70.0, 50.0));
+        a.doc.layers[2].locked = true;
+        let (steps, before) = (a.undo.len(), seen(&a));
+        let click = |a: &mut App, x: f32| {
+            drag(a, Tool::Select, (x, 50.0), (x, 50.0));
+            a.doc.active
+        };
+        assert_eq!((click(&mut a, 35.0), click(&mut a, 85.0)), (2, 3), "a locked one too");
+        assert_eq!((click(&mut a, 60.0), click(&mut a, 60.0), click(&mut a, 60.0)), (2, 3, 2), "one after the other");
+        assert_eq!(click(&mut a, 150.0), 2, "nothing there but the background");
+        assert_eq!((a.undo.len(), a.sel), (steps, None));
+
+        // Dragging still selects a part, and the click that lets go of it picks nothing.
+        drag(&mut a, Tool::Select, (75.0, 45.0), (85.0, 55.0));
+        assert!(a.sel.is_some() && a.doc.active == 2);
+        assert_eq!((click(&mut a, 60.0), a.sel), (2, None));
+
+        // The move tool picks a locked picture as well, without moving it.
+        drag(&mut a, Tool::Move, (35.0, 50.0), (100.0, 80.0));
+        a.doc.active = 3;
+        drag(&mut a, Tool::Move, (35.0, 50.0), (100.0, 80.0));
+        assert_eq!((a.doc.active, seen(&a)), (2, before.clone()));
+
+        // With Cmd or Ctrl held a painting tool does so too, instead of painting.
+        (a.tool, a.fit_view, a.zoom, a.origin) = (Tool::Brush, false, 1.0, pos2(20.0, 20.0));
+        let ctx = egui::Context::default();
+        let mut mouse = |pressed: Option<bool>| {
+            let (pos, modifiers) = (pos2(105.0, 70.0), Modifiers::COMMAND);
+            let event = pressed.map_or(Event::PointerMoved(pos), |pressed| Event::PointerButton { pos, button: PointerButton::Primary, pressed, modifiers });
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, vec2(400.0, 300.0)));
+            let _ = ctx.run_ui(egui::RawInput { events: vec![event], modifiers, screen_rect, ..Default::default() }, |ui| a.canvas(ui));
+        };
+        for event in [None, None, Some(true), Some(false)] { mouse(event) }
+        assert_eq!((a.doc.active, a.undo.len(), seen(&a)), (3, steps, before));
     }
 
     #[test]
